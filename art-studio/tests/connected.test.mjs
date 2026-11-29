@@ -1,0 +1,304 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { createStudio } from '../server.mjs';
+import { makeReference, makeConcept, makeModel, makePartImage } from '../art/tools.mjs';
+
+const oven = { id: 'oven', kind: 'oven', name: '烤箱', parts: ['body', 'door'], instances: 1 };
+const counter = { id: 'counter', kind: 'counter', name: '柜台', parts: ['body'], instances: 1 };
+const ref = makeReference();
+const concept = makeConcept(oven, ref);
+const foil = makeModel({ ...oven, parts: ['body'] });
+const repaired = makeModel(oven);
+const partImages = oven.parts.map((part) => ({ ...makePartImage(oven, part), part }));
+const fileRecord = (file) => ({
+  mime: file.mime,
+  base64: file.bytes.toString('base64'),
+  ...(file.part ? { part: file.part } : {}),
+});
+const dataURL = (f) => 'data:' + f.mime + ';base64,' + f.bytes.toString('base64');
+
+async function listen(server) {
+  await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
+  return 'http://127.0.0.1:' + server.address().port;
+}
+async function until(check, description) {
+  const deadline = Date.now() + 8000;
+  let detail;
+  while (Date.now() < deadline) {
+    detail = await check();
+    if (detail) return detail;
+    await delay(12);
+  }
+  assert.fail('等待超时 ' + description);
+}
+function makeGateway({ repeatFailure }) {
+  const jobs = new Map(),
+    submissions = [],
+    chats = [],
+    embeddingInputs = [],
+    polls = [],
+    unexpected = [];
+  let allowConcept = false;
+  async function handle(req, res) {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const input = JSON.parse(Buffer.concat(chunks).toString() || '{}');
+    const path = req.url;
+    const reply = (data) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(data));
+    };
+    if (path === '/model/embeddings') {
+      embeddingInputs.push(input);
+      return reply({
+        data: input.input.map((text, index) => ({
+          index,
+          embedding: text.includes('烤箱') ? [1, 0] : [0, 1],
+        })),
+      });
+    }
+    if (path === '/model/chat/completions') {
+      chats.push(input);
+      const user = input.messages.at(-1).content;
+      const payload = JSON.parse(Array.isArray(user) ? user[0].text : user);
+      let output;
+      if (typeof payload.brief === 'string')
+        output = {
+          assets: [oven, counter],
+          summary: payload.brief,
+          sceneNotes: ['保留烤箱前通道'],
+          acceptance: ['烤箱门为独立模型'],
+        };
+      else if (Array.isArray(payload.issues))
+        output = { step: 'model', reason: '本次模型遗漏已经拆出的炉门，请重新生成有独立炉门的 GLB。' };
+      else if (payload.asset && payload.styleVersion)
+        output = { description: '圆角、珊瑚色搪瓷、烟灰玻璃、暖白色把手。主体与可动炉门分开。' };
+      else if (Array.isArray(payload.assets))
+        output = {
+          placements: [
+            { id: 'counter', x: -3, z: 0 },
+            { id: 'oven', x: 2, z: 0 },
+          ],
+        };
+      else throw Error('未知模型调用 ' + path);
+      return reply({ choices: [{ message: { content: JSON.stringify(output) } }] });
+    }
+    if (path === '/media/jobs' && req.method === 'POST') {
+      const key = req.headers['idempotency-key'];
+      const existing = [...jobs.values()].find((j) => j.key === key);
+      if (existing) throw Error('重复提交已知任务 ' + existing.id);
+      const job = { id: 'job-' + (jobs.size + 1), stage: input.stage, key, request: input };
+      jobs.set(job.id, job);
+      submissions.push(job);
+      return reply({ id: job.id, status: 'waiting' });
+    }
+    if (path.startsWith('/media/jobs/') && req.method === 'GET') {
+      const id = decodeURIComponent(path.slice('/media/jobs/'.length)),
+        job = jobs.get(id);
+      if (!job) throw Error('未知远程任务 ' + id);
+      polls.push(id);
+      if (job.stage === 'concept' && !allowConcept) return reply({ id, status: 'waiting' });
+      const models = submissions.filter((j) => j.stage === 'model');
+      let files;
+      if (job.stage === 'concept') files = [fileRecord(concept)];
+      else if (job.stage === 'segment') files = partImages.map(fileRecord);
+      else if (job.stage === 'model')
+        files = [
+          fileRecord({
+            bytes: repeatFailure || models[0] === job ? foil : repaired,
+            mime: 'model/gltf-binary',
+          }),
+        ];
+      else throw Error('未知媒体阶段 ' + job.stage);
+      return reply({ id, status: 'done', files });
+    }
+    throw Error('未授权给测试的网关路径 ' + path);
+  }
+  const server = createServer((req, res) =>
+    handle(req, res).catch((error) => {
+      unexpected.push(error.message);
+      res.writeHead(500);
+      res.end('failed');
+    }),
+  );
+  return {
+    server,
+    jobs,
+    submissions,
+    chats,
+    embeddingInputs,
+    polls,
+    unexpected,
+    release: () => {
+      allowConcept = true;
+    },
+  };
+}
+
+async function scenario(t, { repeatFailure }) {
+  const directory = await mkdtemp(join(tmpdir(), 'connected-art-test-'));
+  const remote = makeGateway({ repeatFailure }),
+    url = await listen(remote.server);
+  const env = {
+    STUDIO_MODEL_URL: url + '/model',
+    STUDIO_MODEL_KEY: 'mock-model',
+    STUDIO_MODEL: 'mock-primary',
+    STUDIO_SCENE_MODEL: 'mock-scene',
+    STUDIO_ART_URL: url + '/media',
+    STUDIO_ART_KEY: 'mock-art',
+    STUDIO_EMBEDDING_MODEL: 'mock-embed',
+  };
+  let studio, local;
+  const open = async () => {
+    studio = createStudio({ directory, env, pollMs: 8 });
+    local = await listen(studio.server);
+  };
+  t.after(async () => {
+    if (studio) await studio.close();
+    await new Promise((resolve) => {
+      remote.server.close(resolve);
+      remote.server.closeAllConnections();
+    });
+    await rm(directory, { recursive: true, force: true });
+  });
+  await open();
+  async function api(path, method = 'GET', body) {
+    const r = await fetch(local + path, {
+      method,
+      headers: { 'content-type': 'application/json' },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+    const data = await r.json();
+    assert.ok(r.ok, method + ' ' + path + ' ' + r.status + ' ' + JSON.stringify(data));
+    return data;
+  }
+
+  const status = await api('/api/status');
+  assert.deepEqual(status.workers, { main: true, art: true, scene: true, gameplay: false });
+  assert.equal(status.integrations.engine, false);
+  const library = await api('/api/library', 'POST', {
+    ...counter,
+    tags: ['柜台'],
+    styleVersion: 'qa-reference-v1',
+    dataUrl: dataURL({ bytes: makeModel(counter), mime: 'model/gltf-binary' }),
+  });
+  const project = await api('/api/projects', 'POST', {
+    mode: 'connected',
+    title: '公司接口回归',
+    brief: '厨房需要柜台和烤箱，烤箱门需要独立。',
+    reference: { name: '本测试生成的替身参考图', dataUrl: dataURL(ref) },
+    styleVersion: 'qa-reference-v1',
+  });
+  const projectPath = '/api/projects/' + project.id;
+  await api(projectPath + '/start', 'POST', {});
+  const state = (predicate, message) =>
+    until(async () => {
+      const p = await api(projectPath);
+      if (p.status === 'attention' && !predicate(p))
+        assert.fail(
+          message + ' previous tasks ' + JSON.stringify(p.tasks.map((j) => [j.key, j.status, j.error])),
+        );
+      return predicate(p) && p;
+    }, message);
+
+  const pending = await state(
+    (p) =>
+      !!p.scene && p.tasks.some((t) => t.key === 'concept:oven' && t.status === 'waiting' && t.remote?.id),
+    '占位场景与媒体任务并行',
+  );
+  const ovenObject = pending.scene.objects.find((o) => o.assetKey === 'oven');
+  assert.equal(ovenObject.modelUrl, null);
+  const moved = await api(projectPath + '/scene', 'PATCH', {
+    version: pending.scene.version,
+    changes: [{ id: ovenObject.id, x: 5, z: -2, rotation: 45 }],
+  });
+  const originalAnchor = moved.scene.objects.find((o) => o.id === ovenObject.id).anchors;
+  const conceptJob = pending.tasks.find((t) => t.key === 'concept:oven').remote.id;
+  await until(() => remote.polls.includes(conceptJob), '重启前至少查询一次同一任务');
+
+  await studio.close();
+  studio = null;
+  await open(); // The worker must recover remote identity from SQLite and issue GET.
+  remote.release();
+  return { remote, studio, library, projectPath, api, state, conceptJob, originalAnchor };
+}
+
+test('connected workflow resumes after restart, repairs a GLB and joins the saved layout', async (t) => {
+  const { remote, studio, library, projectPath, api, state, conceptJob, originalAnchor } = await scenario(t, {
+    repeatFailure: false,
+  });
+  const p = await state((p) => p.status === 'review', '返修后进入人工美术验收');
+  assert.deepEqual(remote.unexpected, []);
+  assert.deepEqual(
+    remote.submissions.map((j) => j.stage),
+    ['concept', 'segment', 'model', 'model'],
+  );
+  const [conceptJobRequest, split, firstModel, secondModel] = remote.submissions;
+  assert.equal(conceptJobRequest.request.inputs[0].base64, ref.bytes.toString('base64'));
+  assert.equal(conceptJobRequest.request.inputs[0].role, 'reference');
+  assert.equal(conceptJobRequest.id, conceptJob);
+  assert.ok(remote.polls.filter((id) => id === conceptJob).length >= 2);
+  assert.deepEqual(
+    split.request.inputs.map((f) => [f.role, f.base64]),
+    [['concept', concept.bytes.toString('base64')]],
+  );
+  assert.deepEqual(
+    firstModel.request.inputs.map((f) => [f.role, f.part, f.base64]),
+    partImages.map((f) => ['part', f.part, f.bytes.toString('base64')]),
+  );
+  assert.ok(firstModel.key && secondModel.key && firstModel.key !== secondModel.key);
+  assert.match(secondModel.request.asset.repair, /door|炉门/);
+  assert.equal(p.artifacts.filter((f) => f.kind === 'model' && f.assetKey === 'oven').length, 2);
+  assert.equal(p.events.filter((e) => e.kind === 'repair').length, 1);
+  assert.ok(remote.embeddingInputs.length);
+  const briefChat = remote.chats.find((c) => Array.isArray(c.messages.at(-1).content));
+  assert.ok(briefChat.messages.at(-1).content.some((c) => c.image_url?.url === dataURL(ref)));
+  assert.ok(remote.chats.some((c) => c.model === 'mock-scene'));
+  assert.deepEqual([...new Set(p.tasks.map((t) => t.role))].sort(), ['art', 'main', 'scene']);
+  const placed = p.scene.objects.find((o) => o.assetKey === 'oven');
+  assert.deepEqual([placed.x, placed.z, placed.rotation], [5, -2, 45]);
+  assert.deepEqual(placed.anchors, originalAnchor);
+  assert.deepEqual(studio.repo.file(placed.modelUrl).bytes, repaired);
+  assert.equal(p.scene.objects.find((o) => o.assetKey === 'counter').assetVersion, library.id + '@1');
+  assert.ok(p.tasks.every((t) => t.status === 'done' || t.status === 'skipped'));
+  await api(projectPath + '/witness', 'POST', {
+    version: p.scene.version,
+    image: { dataUrl: dataURL(concept) },
+    source: 'upload',
+  });
+  const approved = await api(projectPath + '/approve', 'POST', { version: p.scene.version });
+  assert.equal(approved.reviewedVersion, p.scene.version);
+  assert.equal(approved.status, 'complete');
+});
+
+test('repeated invalid model goes to human review and never replaces the placeholder', async (t) => {
+  const { remote, studio, state, api, projectPath } = await scenario(t, { repeatFailure: true });
+  const p = await state((p) => p.status === 'attention', '相同缺陷停止生成并转人工');
+  assert.deepEqual(remote.unexpected, []);
+  const failed = p.tasks.find((t) => t.key === 'import:oven');
+  assert.equal(failed.status, 'blocked');
+  assert.match(failed.error, /人工/);
+  assert.equal(remote.submissions.filter((j) => j.stage === 'model').length, 2);
+  assert.equal(p.events.filter((e) => e.kind === 'repair').length, 1);
+  assert.equal(p.scene.objects.find((o) => o.assetKey === 'oven').modelUrl, null);
+  assert.ok(!studio.repo.cards().some((c) => c.id === p.id + '-oven'));
+  const replacement = await api('/api/library', 'POST', {
+    name: '人工补交烤箱',
+    parts: oven.parts,
+    kind: 'oven',
+    dataUrl: dataURL({ bytes: repaired, mime: 'model/gltf-binary' }),
+  });
+  await api(projectPath + '/replacement', 'POST', {
+    assetKey: 'oven',
+    assetId: replacement.id,
+    version: replacement.version,
+  });
+  const fixed = await state((p) => p.status === 'review', '人工补交后场景恢复');
+  assert.equal(fixed.scene.objects.find((o) => o.assetKey === 'oven').assetVersion, replacement.id + '@1');
+  assert.equal(remote.submissions.filter((j) => j.stage === 'model').length, 2);
+});

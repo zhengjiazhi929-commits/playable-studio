@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="theme-color" content="#233e36" />
+    <title>美术工作台 · Playable Studio</title>
+    <link rel="stylesheet" href="/styles.css" />
+    <script type="importmap">
+      {
+        "imports": {
+          "three": "/vendor/three/build/three.module.js",
+          "three/addons/": "/vendor/three/examples/jsm/"
+        }
+      }
+    </script>
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <a class="skip" href="#main-content">跳到主要内容</a>
+    <div class="shell">
+      <aside class="sidebar">
+        <a class="brand" href="#/" aria-label="Playable Studio 首页"
+          ><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span
+          ><span>Playable<small>Studio</small></span></a
+        >
+        <nav class="primary-nav" aria-label="工作区导航">
+          <a id="nav-projects" href="#/"><span class="nav-symbol" aria-hidden="true">▤</span>美术工作台</a>
+          <a id="nav-library" href="#/library"
+            ><span class="nav-symbol" aria-hidden="true">▦</span>资产目录</a
+          >
+        </nav>
+        <div id="side-projects" class="side-projects"></div>
+        <details class="service-menu">
+          <summary><span class="service-dot"></span> 服务连接</summary>
+          <div id="services">读取中…</div>
+        </details>
+      </aside>
+      <div class="workspace">
+        <div id="crumb" class="crumb"></div>
+        <main id="main-content" tabindex="-1"><div class="busy">正在读取工作台…</div></main>
+      </div>
+    </div>
+    <div id="notice" role="status" aria-live="polite" class="notice" hidden></div>
+    <dialog id="viewer">
+      <div class="dialog-header">
+        <strong id="dialog-title"></strong
+        ><button type="button" id="close-dialog" class="icon-btn" aria-label="关闭">×</button>
+      </div>
+      <div id="dialog-body"></div>
+    </dialog>
+  </body>
+</html>
