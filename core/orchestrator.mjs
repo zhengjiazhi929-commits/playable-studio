@@ -8,8 +8,9 @@ import { ModelProductionAgent } from '../agents/model-3d/production.mjs';
 import { migrateLegacyModelReviews } from '../review/model-review.mjs';
 import { expand, runPlanningTask, resolveMatch } from '../workflows/production.mjs';
 import { reviewModel, replaceFailedAsset } from '../workflows/model-production.mjs';
+import { takeOverModel } from '../workflows/model-takeover.mjs';
 import { SceneProduction } from '../workflows/scene-production.mjs';
-import { assetRow, done, getTask, recompute, task } from './task-state.mjs';
+import { assetRow, done, getTask, pausedForTask, canClaimTask, ownsClaim, recompute, task } from './task-state.mjs';
 import { taskContext } from './context.mjs';
 import { assertTaskAllowed, PROVIDER_LIMIT } from './tool-policy.mjs';
 import { problem } from './errors.mjs';
@@ -31,6 +32,7 @@ export class Harness {
         ? createArtProvider({ baseUrl: env.STUDIO_ART_URL, apiKey: env.STUDIO_ART_KEY })
         : null);
     this.active = new Map();
+    this.draining = new Set();
     this.closed = false;
     this.pumping = false;
     this.nextTimer = null;
@@ -123,11 +125,23 @@ export class Harness {
         for (const t of p.tasks)
           if (t.status === 'running') {
             t.status = 'queued';
-            log(p, 'resume', '已恢复中断的任务，沿用原请求标识。', t.key);
+            if (!pausedForTask(p, t)) log(p, 'resume', '已恢复中断的任务，沿用原请求标识。', t.key);
           }
         recompute(p);
       });
     this.kick();
+  }
+
+  // A provider can finish after an artist takes over. Free its logical slot
+  // immediately; settle() still waits for its fenced callback on shutdown.
+  releaseAssetRuns(id, assetKey) {
+    for (const [key, run] of this.active) {
+      if (run.projectId === id && run.task.role === 'art' && run.task.assetKey === assetKey) {
+        this.active.delete(key);
+        this.draining.add(run.promise);
+        run.controller.abort();
+      }
+    }
   }
   kick(delay = 0) {
     if (this.closed) return;
@@ -153,12 +167,7 @@ export class Harness {
         for (const t of p.tasks) {
           if (this.active.size >= 4) break;
           const k = s.id + '/' + t.key;
-          if (
-            this.active.has(k) ||
-            !['waiting', 'queued'].includes(t.status) ||
-            !t.deps.every((d) => done(getTask(p, d)))
-          )
-            continue;
+          if (this.active.has(k) || !canClaimTask(p, t)) continue;
           // Only one asset may write to a project's editor at a time. Model jobs remain independent.
           if (
             t.op === 'place' &&
@@ -173,19 +182,22 @@ export class Harness {
           const claimed = this.repo.change(s.id, (st) => {
             const item = getTask(st, t.key);
             item.status = 'running';
-            item.attempt++;
+            item.attempt = (item.attempt ?? 0) + 1;
             item.startedAt ??= now();
             item.beganPollingAt ??= Date.now();
-          });
-          const run = this.run(claimed, t.key)
+          }, (st) => st.status === 'running' && canClaimTask(st, getTask(st, t.key)));
+          if (!claimed) continue;
+          const controller = new AbortController();
+          const run = this.run(claimed, t.key, controller.signal)
             .catch((e) => {
               console.error('任务状态写入失败', e.message);
             })
             .finally(() => {
-              this.active.delete(k);
+              if (this.active.get(k)?.promise === run) this.active.delete(k);
+              this.draining.delete(run);
               this.kick();
             });
-          this.active.set(k, run);
+          this.active.set(k, { projectId: s.id, task: t, controller, promise: run });
         }
       }
     } finally {
@@ -196,31 +208,33 @@ export class Harness {
   async settle() {
     this.closed = true;
     clearTimeout(this.nextTimer);
-    await Promise.allSettled([...this.active.values()]);
+    await Promise.allSettled([...this.draining, ...Array.from(this.active.values(), (run) => run.promise)]);
   }
   context(p, t) {
     return taskContext(p, t);
   }
-  async run(snapshot, key) {
-    const t = getTask(snapshot, key),
-      id = snapshot.id;
+  async run(snapshot, key, signal) {
+    const t = getTask(snapshot, key);
+    // Fence partial provider writes, failures and final outputs against the
+    // same attempt and artist revision inside the SQLite write transaction.
+    const change = (edit) => this.repo.change(snapshot.id,
+      (p) => edit(p, getTask(p, key)),
+      (p) => ownsClaim(p, snapshot, t),
+    );
     try {
       assertTaskAllowed(snapshot, t);
       const context = this.context(snapshot, t);
-      this.repo.change(id, (p) => {
-        const current = getTask(p, key);
+      if (!change((p, current) => {
         current.context = context;
         if (!t.remote?.id) log(p, 'tool', 'Harness 已校验角色、依赖和输入。', key);
-      });
-      const update = await this.action(snapshot, t);
-      this.repo.change(id, (p) => {
-        const current = getTask(p, key);
+      })) return;
+      const update = await this.action(snapshot, t, change, signal);
+      if (update) change((p, current) => {
         update(p, current);
         recompute(p);
       });
     } catch (error) {
-      this.repo.change(id, (p) => {
-        const current = getTask(p, key);
+      change((p, current) => {
         current.error = String(error.message || error).slice(0, 650);
         current.status = [403, 409, 422, 503].includes(error.status) ? 'blocked' : 'failed';
         log(p, 'error', current.error, key);
@@ -228,12 +242,12 @@ export class Harness {
       });
     }
   }
-  async action(p, t) {
+  async action(p, t, change, signal) {
     switch (t.role) {
       case 'main':
         return runPlanningTask(p, t, this.search, this.env);
       case 'art':
-        return this.modelAgent.execute(p, t);
+        return this.modelAgent.execute(p, t, change, signal);
       case 'scene':
         return this.sceneProduction.execute(p, t);
       default:
@@ -292,9 +306,22 @@ export class Harness {
     return p;
   }
   reviewModel(id, input) {
-    const project = reviewModel(this.repo, id, input);
-    this.kick();
-    return project;
+    const result = reviewModel(this.repo, id, input, this.env);
+    return this.wakeAfterModelChange(result);
+  }
+
+  takeOverModel(id, input) {
+    const result = takeOverModel(this.repo, id, input, this.env);
+    return this.wakeAfterModelChange(result, () => this.releaseAssetRuns(id, input.assetKey));
+  }
+
+  wakeAfterModelChange(result, onCommit) {
+    const wake = project => {
+      onCommit?.();
+      this.kick();
+      return project;
+    };
+    return result instanceof Promise ? result.then(wake) : wake(result);
   }
 
   replaceFailedAsset(id, input) {

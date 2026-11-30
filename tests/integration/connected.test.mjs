@@ -36,7 +36,7 @@ async function until(check, description) {
   }
   assert.fail('等待超时 ' + description);
 }
-function makeGateway({ repeatFailure }) {
+function makeGateway({ repeatFailure, holdFirstSegment, ovenDescription }) {
   const jobs = new Map(),
     submissions = [],
     chats = [],
@@ -44,6 +44,7 @@ function makeGateway({ repeatFailure }) {
     polls = [],
     unexpected = [];
   let allowConcept = false;
+  const segmentGate = Promise.withResolvers();
   async function handle(req, res) {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
@@ -69,7 +70,7 @@ function makeGateway({ repeatFailure }) {
       let output;
       if (typeof payload.brief === 'string')
         output = {
-          assets: [oven, counter],
+          assets: [{ ...oven, description: ovenDescription }, counter],
           summary: payload.brief,
           sceneNotes: ['保留烤箱前通道'],
           acceptance: ['烤箱门为独立模型'],
@@ -81,6 +82,8 @@ function makeGateway({ repeatFailure }) {
           : { decision: 'new', reason: '缺少候选。' };
       } else if (Array.isArray(payload.issues))
         output = { step: 'model', reason: '本次模型遗漏已经拆出的炉门，请重新生成有独立炉门的 GLB。' };
+      else if (payload.artistFeedback && Array.isArray(payload.evidence))
+        output = { step: 'concept', reason: '概念图是珊瑚色，美术要求变更为蓝色。', evidence: ['brief', 'concept'] };
       else if (payload.asset && payload.styleVersion)
         output = { description: '圆角、珊瑚色搪瓷、烟灰玻璃、暖白色把手。主体与可动炉门分开。' };
       else if (Array.isArray(payload.assets))
@@ -108,6 +111,10 @@ function makeGateway({ repeatFailure }) {
       if (!job) throw Error('未知远程任务 ' + id);
       polls.push(id);
       if (job.stage === 'concept' && !allowConcept) return reply({ id, status: 'waiting' });
+      if (holdFirstSegment && job === submissions.find(j => j.stage === 'segment')) {
+        await segmentGate.promise;
+        return reply({ id, status: 'failed', error: 'obsolete segmentation' });
+      }
       const models = submissions.filter((j) => j.stage === 'model');
       let files;
       if (job.stage === 'concept') files = [fileRecord(concept)];
@@ -139,15 +146,16 @@ function makeGateway({ repeatFailure }) {
     embeddingInputs,
     polls,
     unexpected,
+    releaseOldSegment: segmentGate.resolve,
     release: () => {
       allowConcept = true;
     },
   };
 }
 
-async function scenario(t, { repeatFailure }) {
+async function scenario(t, options) {
   const directory = await mkdtemp(join(tmpdir(), 'connected-art-test-'));
-  const remote = makeGateway({ repeatFailure }),
+  const remote = makeGateway(options),
     url = await listen(remote.server);
   const env = {
     STUDIO_MODEL_URL: url + '/model',
@@ -164,6 +172,7 @@ async function scenario(t, { repeatFailure }) {
     local = await listen(studio.server);
   };
   t.after(async () => {
+    remote.releaseOldSegment();
     if (studio) await studio.close();
     await new Promise((resolve) => {
       remote.server.close(resolve);
@@ -172,14 +181,15 @@ async function scenario(t, { repeatFailure }) {
     await rm(directory, { recursive: true, force: true });
   });
   await open();
-  async function api(path, method = 'GET', body) {
+  async function api(path, method = 'GET', body, expectedStatus) {
     const r = await fetch(local + path, {
       method,
       headers: { 'content-type': 'application/json' },
       ...(body ? { body: JSON.stringify(body) } : {}),
     });
     const data = await r.json();
-    assert.ok(r.ok, method + ' ' + path + ' ' + r.status + ' ' + JSON.stringify(data));
+    if (expectedStatus) assert.equal(r.status, expectedStatus, JSON.stringify(data));
+    else assert.ok(r.ok, method + ' ' + path + ' ' + r.status + ' ' + JSON.stringify(data));
     return data;
   }
 
@@ -277,6 +287,17 @@ test('connected workflow resumes after restart, repairs a GLB and joins the save
     feedback,
   });
   const second = await reviewed(2);
+  const reviewChat = remote.chats.map((c) => c.messages.at(-1).content)
+    .find((content) => Array.isArray(content) && JSON.parse(content[0].text).artistFeedback === feedback);
+  assert.ok(reviewChat, 'review feedback should reach the visual diagnosis gateway');
+  const reviewEvidence = JSON.parse(reviewChat[0].text).evidence;
+  const imageOf = (id) => reviewChat[reviewEvidence.find((e) => e.id === id).imageNumber].image_url.url;
+  assert.equal(imageOf('concept'), dataURL(concept));
+  for (const part of partImages) assert.equal(imageOf('part:' + part.part), dataURL(part));
+  assert.match(imageOf('model-preview'), /^data:image\/png;base64,/);
+  assert.notEqual(imageOf('model-preview'), imageOf('concept'));
+  assert.equal(reviewEvidence.find((e) => e.id === 'validation').validation.ok, true);
+  assert.equal(second.spec.assets.find((a) => a.id === 'oven').modelReviewHistory[0].diagnosis.stage, 'concept');
   const revised = remote.submissions.slice(4);
   assert.deepEqual(
     revised.map((j) => j.stage),
@@ -341,4 +362,103 @@ test('repeated invalid model goes to human review and never replaces the placeho
   const fixed = await state((p) => p.status === 'review', '人工补交后场景恢复');
   assert.equal(fixed.scene.objects.find((o) => o.assetKey === 'oven').assetVersion, replacement.id + '@1');
   assert.equal(remote.submissions.filter((j) => j.stage === 'model').length, 2);
+});
+
+test('artist takes over a live provider job, edits one part and hands the approved model to the same scene slot', async (t) => {
+  const { api, remote, projectPath, originalAnchor } = await scenario(t, { holdFirstSegment: true });
+  const ovenOf = project => project.spec.assets.find(a => a.id === 'oven');
+  const artifact = (p, kind, part) => p.artifacts.findLast(
+    f => !f.superseded && f.assetKey === 'oven' && f.kind === kind && (!part || f.part === part));
+  const control = (p, action, input = {}, expectedStatus) => api(projectPath + '/model-production', 'POST', {
+    action, assetKey: 'oven', expectedRevision: ovenOf(p).productionRevision ?? 0, ...input,
+  }, expectedStatus);
+  const reviewed = (version) => until(async () => {
+    const p = await api(projectPath), candidate = ovenOf(p).modelCandidate;
+    return candidate?.status === 'pending' && candidate.version >= version && p;
+  }, '等待本轮模型');
+  await until(() => remote.polls.includes(remote.submissions.find(j => j.stage === 'segment')?.id),
+    '首轮分件已在等待供应商');
+  let p = await api(projectPath);
+  const first = p;
+  p = await control(p, 'pause');
+  assert.equal(ovenOf(p).productionPaused, true);
+  await control(first, 'resume', {}, 409);
+  const base = artifact(p, 'concept').id;
+  await control(p, 'adopt', { stage: 'concept', baseArtifactId: 'old', image: { dataUrl: dataURL(ref) } }, 409);
+  p = await control(p, 'adopt', { stage: 'concept', baseArtifactId: base, image: { dataUrl: dataURL(ref) } });
+  assert.equal(ovenOf(p).productionPaused, false);
+  // The new revision can finish before an old supplier request returns.
+  p = await reviewed(1);
+  const currentCandidate = ovenOf(p).modelCandidate;
+  assert.equal(remote.submissions.filter(j => j.stage === 'concept').length, 1);
+  const latestSeg = remote.submissions.filter(j => j.stage === 'segment').at(-1);
+  assert.equal(latestSeg.request.inputs[0].base64, ref.bytes.toString('base64'));
+  remote.releaseOldSegment();
+  await delay(35);
+  p = await api(projectPath);
+  assert.deepEqual(ovenOf(p).modelCandidate, currentCandidate);
+  assert.equal(p.tasks.find(j => j.key === 'segment:oven').status, 'done');
+  assert.equal(p.scene.objects.find(o => o.assetKey === 'counter').modelUrl !== null, true);
+
+  p = await control(p, 'pause');
+  const editedDoor = makePartImage({ ...oven, kind: 'counter' }, 'body');
+  const segmentsBefore = remote.submissions.filter(j => j.stage === 'segment').length;
+  p = await control(p, 'adopt', {
+    stage: 'segment', part: 'door', baseArtifactId: artifact(p, 'segment', 'door').id, image: { dataUrl: dataURL(editedDoor) },
+  });
+  p = await reviewed(currentCandidate.version + 1);
+  assert.equal(remote.submissions.filter(j => j.stage === 'segment').length, segmentsBefore);
+  const modelInputs = remote.submissions.findLast(j => j.stage === 'model').request.inputs;
+  const byPart = Object.fromEntries(modelInputs.map(f => [f.part, f.base64]));
+  assert.deepEqual(byPart, { body: partImages[0].bytes.toString('base64'), door: editedDoor.bytes.toString('base64') });
+
+  p = await control(p, 'pause');
+  const manual = await api('/api/library', 'POST', {
+    name: '手调炉门', kind: 'oven', parts: oven.parts,
+    dataUrl: dataURL({ bytes: repaired, mime: 'model/gltf-binary' }),
+  });
+  await control(p, 'adopt', { stage: 'model', baseArtifactId: artifact(p, 'model').id, assetId: manual.id, assetVersion: manual.version });
+  const placed = await until(async () => {
+    const state = await api(projectPath);
+    return state.status === 'review' && state.scene.objects.find(o => o.assetKey === 'oven');
+  }, '手调模型自动接入场景');
+  assert.equal(placed.assetVersion, manual.id + '@' + manual.version);
+  assert.deepEqual(placed.anchors, originalAnchor);
+  assert.equal(placed.x, 5);
+  assert.deepEqual(remote.unexpected, []);
+});
+
+test('feedback before a first candidate reaches its catalog card and a later manual edit supersedes its instructions', async t => {
+  const { api, remote, projectPath, studio } = await scenario(t, { holdFirstSegment: true, ovenDescription: '红色烤箱' });
+  const ovenOf = p => p.spec.assets.find(a => a.id === 'oven');
+  const control = (p, action, input = {}) => api(projectPath + '/model-production', 'POST', {
+    assetKey: 'oven', expectedRevision: ovenOf(p).productionRevision ?? 0, action, ...input,
+  });
+  await until(() => remote.polls.includes(remote.submissions.find(j => j.stage === 'segment')?.id), '等待首轮分件');
+  let p = await control(await api(projectPath), 'pause');
+  assert.deepEqual(ovenOf(p).requirements.colors, ['red']);
+  assert.equal(ovenOf(p).modelCandidate, undefined);
+  const feedback = '机身改成蓝色。';
+  await control(p, 'revise', { fromStage: 'concept', feedback });
+  p = await until(async () => {
+    const state = await api(projectPath);
+    return ovenOf(state).modelCandidate?.status === 'pending' && state;
+  }, '首个返工候选');
+  assert.equal(ovenOf(p).modelCandidate.version, 1);
+  assert.match(remote.submissions.findLast(j => j.stage === 'concept').request.instructions, /机身改成蓝色/);
+  remote.releaseOldSegment();
+  p = await api(projectPath + '/model-review', 'POST', { assetKey: 'oven', version: 1, decision: 'approve' });
+  const card = studio.repo.cards().find(c => c.id === p.id + '-oven');
+  assert.equal(card.approval.featureEvidence, 'unverified-after-revision');
+  assert.deepEqual(card.revisionNotes, [feedback]);
+  assert.equal(card.requirements, undefined);
+
+  p = await control(p, 'pause');
+  const base = p.artifacts.findLast(f => f.assetKey === 'oven' && f.kind === 'concept' && !f.superseded);
+  const previousCount = remote.submissions.length;
+  await control(p, 'adopt', { stage: 'concept', baseArtifactId: base.id, image: { dataUrl: dataURL(ref) } });
+  const next = await until(() => remote.submissions.slice(previousCount).find(j => j.stage === 'segment'), '手改后基于新图分件');
+  assert.equal(next.request.inputs[0].base64, ref.bytes.toString('base64'));
+  assert.doesNotMatch(next.request.instructions || '', /蓝色/);
+  assert.equal(next.request.asset.artistFeedback, undefined);
 });

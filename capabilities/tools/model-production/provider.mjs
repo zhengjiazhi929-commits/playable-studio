@@ -97,7 +97,7 @@ export function createArtProvider({ baseUrl, apiKey = '', fetchImpl = fetch, tim
       const response = await fetchImpl(url, {
         ...options,
         redirect: 'error',
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
       });
       if (!response.ok) {
         await response.body?.cancel();
@@ -164,7 +164,7 @@ export function createArtProvider({ baseUrl, apiKey = '', fetchImpl = fetch, tim
           throw new MediaGatewayError('产物地址必须属于已配置的媒体服务。');
         content = await fetchBytes(
           artifact.href,
-          { headers: { ...auth, accept: file.mime } },
+          { headers: { ...auth, accept: file.mime }, signal: options.signal },
           Math.min(MAX_FILE, MAX_JOB - total),
         );
       } else throw new MediaGatewayError('媒体文件必须提供内嵌数据或同源下载地址。');
@@ -176,7 +176,7 @@ export function createArtProvider({ baseUrl, apiKey = '', fetchImpl = fetch, tim
   }
 
   return {
-    async submit({ stage, asset, inputs, idempotencyKey, instructions } = {}) {
+    async submit({ stage, asset, inputs, idempotencyKey, instructions } = {}, { signal } = {}) {
       if (!stages.has(stage) || !validID(idempotencyKey))
         throw new MediaGatewayError('媒体任务种类或幂等键无效。');
       if (!asset || typeof asset.id !== 'string' || !asset.id.trim())
@@ -217,15 +217,16 @@ export function createArtProvider({ baseUrl, apiKey = '', fetchImpl = fetch, tim
       };
       return jobResponse(base + '/jobs', {
         method: 'POST',
+        signal,
         headers: { ...auth, 'content-type': 'application/json', 'idempotency-key': idempotencyKey },
         body: JSON.stringify(request),
       });
     },
-    async poll(id) {
+    async poll(id, { signal } = {}) {
       if (!validID(id)) throw new MediaGatewayError('媒体任务 ID 格式无效。');
       return jobResponse(
         base + '/jobs/' + encodeURIComponent(id),
-        { headers: { ...auth, accept: 'application/json' } },
+        { headers: { ...auth, accept: 'application/json' }, signal },
         id,
       );
     },

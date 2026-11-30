@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { currentModelFeedback } from '../../assets/model-feedback.mjs';
 import { stageModelReview } from '../../review/model-review.mjs';
 import { artBrief } from './art-brief.mjs';
 import { askModel } from '../../capabilities/models/gateway.mjs';
@@ -33,7 +34,7 @@ export class ModelProductionAgent {
     this.pollMs = pollMs;
   }
 
-  async execute(p, t) {
+  async execute(p, t, change, signal) {
     const a = assetRow(p, t),
       repo = this.repo,
       env = this.env;
@@ -45,13 +46,15 @@ export class ModelProductionAgent {
           env,
           p.references.map((r) => repo.file(r.url)),
         );
-        const url = repo.saveFile(Buffer.from(JSON.stringify(brief, null, 2)), 'application/json');
-        return completeWith((s, j) => addArtifact(s, j, 'brief', url, a.name + ' · 美术描述'));
+        return completeWith((s, j) => {
+          const url = repo.saveFile(Buffer.from(JSON.stringify(brief, null, 2)), 'application/json');
+          addArtifact(s, j, 'brief', url, a.name + ' · 美术描述');
+        });
       }
       case 'concept':
       case 'segment':
       case 'model':
-        return this.media(p, t);
+        return this.media(p, t, change, signal);
       case 'import': {
         const file = lastFile(p, 'model', a.id);
         if (!file) throw problem(422, '缺少已生成的模型文件。');
@@ -99,7 +102,7 @@ export class ModelProductionAgent {
       log(s, 'repair', '根据真实校验结果返回 ' + labels[decision.step] + '：' + reason, j.key);
     };
   }
-  async media(p, t) {
+  async media(p, t, change, signal) {
     const a = assetRow(p, t),
       repo = this.repo,
       key = a.id;
@@ -108,12 +111,30 @@ export class ModelProductionAgent {
         j.status = 'skipped';
         log(s, 'skip', '整体道具跳过拆分。', j.key);
       };
+    const briefFile = lastFile(p, 'brief', key);
+    if (!briefFile) throw problem(409, '缺少当前采用的美术描述。');
+    const concept = lastFile(p, 'concept', key);
+    let visualInputs = [];
+    if (t.op !== 'concept') {
+      if (!concept) throw problem(409, '缺少当前采用的概念图。');
+      visualInputs = [concept];
+      if (t.op === 'model' && a.parts.length > 1) {
+        const byPart = new Map(artifactsFor(p, 'segment', key).map(file => [file.part, file]));
+        visualInputs = a.parts.map(part => {
+          const file = byPart.get(part);
+          if (!file) throw problem(409, '缺少当前采用的分件图：' + part);
+          return file;
+        });
+      }
+    }
+    const inputArtifactIds = [briefFile.id, ...visualInputs.map(file => file.id)];
     const outputs = (s, j, files) => {
       for (const f of files) {
         if (!f?.bytes?.length) throw problem(502, '生成服务没有返回可存储的文件。');
         const url = repo.saveFile(f.bytes, f.mime);
         addArtifact(s, j, t.op, url, a.name + ' · ' + labels[t.op] + (f.part ? ' · ' + f.part : ''), {
           part: f.part,
+          inputArtifactIds,
           reviewRound: j.reviewRound || 1,
           ...(t.op === 'model' ? { generation: j.repairs + 1 } : {}),
         });
@@ -132,33 +153,24 @@ export class ModelProductionAgent {
       throw problem(409, '已达到本轮等待上限，保留原服务任务 ID。');
     let result;
     if (t.remote?.id) {
-      result = await this.provider.poll(t.remote.id);
+      result = await this.provider.poll(t.remote.id, { signal });
     } else {
-      const item = lastFile(p, 'concept', key);
       const source = (url, role, part) => ({ ...repo.file(url), role, part });
-      const parts = artifactsFor(p, 'segment', key);
-      const newestParts = [...new Map(parts.map((f) => [f.part, f])).values()];
-      const inputs =
-        t.op === 'concept'
-          ? p.references.map((r) => source(r.url, 'reference'))
-          : t.op === 'segment'
-            ? [source(item.url, 'concept')]
-            : newestParts.length
-              ? newestParts.map((f) => source(f.url, 'part', f.part))
-              : [source(item.url, 'concept')];
-      const brief = JSON.parse(repo.file(lastFile(p, 'brief', key).url).bytes);
+      const inputs = t.op === 'concept'
+        ? p.references.map((r) => source(r.url, 'reference'))
+        : visualInputs.map(f => source(f.url, f.kind === 'segment' ? 'part' : 'concept', f.part));
+      const brief = JSON.parse(repo.file(briefFile.url).bytes);
       const round = t.reviewRound ? '/review-' + t.reviewRound : '';
-      const requestKey = t.requestKey || sha(p.id + '/' + t.key + '/' + t.repairs + round);
-      repo.change(p.id, (s) => {
-        getTask(s, t.key).requestKey = requestKey;
-      });
-      const history = (a.modelReviewHistory || []).filter((r) => r.decision === 'revise');
-      const instructions = history
-        .slice(-4)
-        .map((r) => '修改候选 v' + r.version + '：' + r.feedback)
-        .join('\n');
-      if (t.op === 'concept' && t.artistFeedback && a.modelCandidate?.conceptUrl)
-        inputs.push(source(a.modelCandidate.conceptUrl, 'concept'));
+      const revision = a.productionRevision ? '/revision-' + a.productionRevision : '';
+      const requestKey = t.requestKey || sha(p.id + '/' + t.key + '/' + t.repairs + round + revision);
+      if (!change((_, job) => { job.requestKey = requestKey; })) return;
+      const recent = currentModelFeedback(a).slice(-4);
+      const instructions = recent.map(r => (r.version ? '修改候选 v' + r.version : '制作中修改') + '：' + r.feedback);
+      if (t.artistFeedback && !recent.some((r) => r.feedback === t.artistFeedback))
+        instructions.push(t.artistFeedback);
+      const previousConcept = t.revisionBaseUrl || a.modelCandidate?.conceptUrl || concept?.url;
+      if (t.op === 'concept' && t.artistFeedback && previousConcept)
+        inputs.push(source(previousConcept, 'concept'));
       result = await this.provider.submit({
         stage: t.op,
         asset: {
@@ -174,19 +186,14 @@ export class ModelProductionAgent {
             : {}),
         },
         inputs,
-        instructions: instructions || undefined,
+        instructions: instructions.join('\n') || undefined,
         idempotencyKey: requestKey,
-      });
+      }, { signal });
     }
     // Persist provider identity before inspecting outputs; manual retry will query the same job.
-    if (result.id)
-      repo.change(p.id, (s) => {
-        getTask(s, t.key).remote = { id: result.id };
-      });
+    if (result.id && !change((_, job) => { job.remote = { id: result.id }; })) return;
     if (result.status === 'failed') {
-      repo.change(p.id, (s) => {
-        getTask(s, t.key).terminalFailure = true;
-      });
+      change((_, job) => { job.terminalFailure = true; });
       throw problem(422, '供应商已确认本次生成失败。重试将提交新的生成任务。' + (result.error || ''));
     }
     if (result.status === 'waiting')
@@ -202,7 +209,8 @@ export class ModelProductionAgent {
         : result.files.some((f) => !f.mime.startsWith('image/'))
     )
       throw problem(422, '供应商产物类型与当前阶段不符。');
-    if (t.op === 'segment' && a.parts.some((n) => !result.files.some((f) => f.part === n)))
+    if (t.op === 'segment' && (result.files.length !== a.parts.length ||
+        a.parts.some((n) => !result.files.some((f) => f.part === n))))
       throw problem(422, '拆分结果没有覆盖要求的全部部件。');
     return (s, j) => outputs(s, j, result.files);
   }

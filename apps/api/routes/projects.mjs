@@ -51,6 +51,8 @@ export async function projectRoute(req, res, path, { repo, harness, env }) {
             return json(res, harness.resolve(id, input));
           case 'replacement':
             return json(res, harness.replaceFailedAsset(id, input));
+          case 'model-production':
+            return json(res, await harness.takeOverModel(id, input));
           case 'model-review':
             return json(res, await harness.reviewModel(id, input));
           case 'witness':

@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { makeReference, makeConcept, makeParts, makePartImage, makeModel, validateModel } from '../../capabilities/tools/model-production/tools.mjs';
 import { createArtProvider, MediaGatewayError } from '../../capabilities/tools/model-production/provider.mjs';
+import { modelReviewPreview } from '../../capabilities/tools/model-production/review-preview.mjs';
 
 const oven = { id: 'oven', kind: 'oven', name: '烤箱', parts: ['body', 'door'] };
 const glb = makeModel(oven);
@@ -62,6 +63,17 @@ test('fixture pack produces identifiable images and renderable GLB with articula
     const asset = { id: kind, kind, parts: ['主体'] };
     assert.equal(validateModel(makeModel(asset), asset).ok, true);
   }
+});
+
+test('review views show the actual model and reflect edits to a component transform', async () => {
+  const movedDoor = modifyModel(doc => {
+    doc.nodes.find(node => node.name === 'door').translation[0] += 1;
+  });
+  const before = await modelReviewPreview(glb);
+  const after = await modelReviewPreview(movedDoor);
+  assert.equal(before.bytes.readUInt32BE(16), 3 * before.bytes.readUInt32BE(20));
+  assert.notDeepEqual(before.bytes, after.bytes);
+  assert.equal(await modelReviewPreview(Buffer.from('invalid glb')), null);
 });
 
 test('a plain single model can use arbitrary node names; named movable components need their own geometry', () => {

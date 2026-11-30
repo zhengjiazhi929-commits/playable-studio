@@ -46,9 +46,10 @@ export class Repository {
         return { id, title, status, mode, updatedAt };
       });
   }
-  change(id, edit) {
+  change(id, edit, guard) {
     return this.transaction(() => {
       const p = this.get(id);
+      if (guard && !guard(p)) return null;
       edit(p);
       p.updatedAt = now();
       this.db

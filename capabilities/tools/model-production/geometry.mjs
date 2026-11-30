@@ -1,3 +1,5 @@
+import { currentModelFeedback } from '../../../assets/model-feedback.mjs';
+
 // Original local inspection fixtures. Coordinates are metres, Y is up and +Z faces the camera.
 const palette = {
   plum: '#575366',
@@ -34,7 +36,7 @@ export const materials = Object.entries(palette).map(([name, hex]) => materialFo
 export function fixtureMaterials(asset) {
   const colorNames = { 红色: '#c7504d', 蓝色: '#477bb7', 绿色: '#65a56f', 黄色: '#ebbe48',
     紫色: '#996eac', 白色: '#e6e4df', 黑色: '#393a40' };
-  const commands = (asset.modelReviewHistory || []).filter(r => r.decision === 'revise')
+  const commands = currentModelFeedback(asset)
     .flatMap(r => [...r.feedback.matchAll(/(?<!不)(?<!不要)(?:改成|改为|换成|换为)\s*(红色|蓝色|绿色|黄色|紫色|白色|黑色)/g)]);
   if (!commands.length) return materials;
   const color = colorNames[commands.at(-1)[1]];

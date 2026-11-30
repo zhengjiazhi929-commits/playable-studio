@@ -5,7 +5,7 @@ import { patchScene, replaceAppearance, layoutConflicts } from '../capabilities/
 import { auditScene, stageWitness, sealApproval } from '../review/scene-review.mjs';
 import { problem } from '../core/errors.mjs';
 import { log } from '../core/events.mjs';
-import { addArtifact, assetRow, completeWith, getTask, recompute } from '../core/task-state.mjs';
+import { addArtifact, assetRow, completeWith, getTask, ownsClaim, recompute } from '../core/task-state.mjs';
 
 export class SceneProduction {
   constructor(repo, env, integration, wakeScheduler) {
@@ -39,7 +39,7 @@ export class SceneProduction {
           // The engine assigns the next local revision when it returns the observed scene.
           live = await this.editorRun(p, { ...p, scene: { ...scene, version: p.scene.version } }, 'build', {
             requestId: 'place-' + a.id + '-' + appearance.assetVersion + '-' + p.scene.version,
-          });
+          }, t);
         }
         return completeWith((s, j) => {
           if (live) {
@@ -51,7 +51,7 @@ export class SceneProduction {
       }
       case 'check': {
         auditScene(p, repo);
-        const live = this.usesEditor(p) ? await this.editorRun(p, p, 'adopt', {}) : null;
+        const live = this.usesEditor(p) ? await this.editorRun(p, p, 'adopt', {}, t) : null;
         return completeWith((s, j) => {
           if (s.scene?.version !== p.scene.version) throw problem(409, '场景已更新，请重新执行核对。');
           if (live) this.applyEngineResult(s, live);
@@ -86,7 +86,7 @@ export class SceneProduction {
       this.editorBusy.delete(id);
     }
   }
-  async editorRun(snapshot, project, mode, options) {
+  async editorRun(snapshot, project, mode, options, claimedTask) {
     const expected = snapshot.scene?.version ?? null;
     return this.withEditor(project.id, () =>
       runSceneAgent({
@@ -96,7 +96,10 @@ export class SceneProduction {
         mode,
         ...options,
         assertCurrent: () => {
-          if ((this.repo.get(project.id).scene?.version ?? null) !== expected)
+          const current = this.repo.get(project.id);
+          if (claimedTask && !ownsClaim(current, snapshot, claimedTask))
+            throw problem(409, '资产制作版本已更新，请使用当前版本。');
+          if ((current.scene?.version ?? null) !== expected)
             throw problem(409, '工作台场景已更新，请从最新版本重新执行。');
         },
       }),

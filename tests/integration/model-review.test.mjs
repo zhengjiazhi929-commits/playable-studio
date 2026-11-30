@@ -192,3 +192,37 @@ test('artist can select the first affected stage, including skipping segmentatio
   assert.equal(revisionStart({ feedback: '重做拆分' }, { parts: ['body'] }), 'model');
   assert.throws(() => revisionStart({ feedback: '修改', fromStage: 'import' }, oven), invalid);
 });
+
+test('pausing survives restart; a hand-edited art brief becomes the next input without disturbing the placed scene', async (t) => {
+  const flow = await workflow(t);
+  await flow.pending(1);
+  flow.decide(1, 'approve');
+  const original = await flow.until(p => p.status === 'review');
+  const oldSlot = original.scene.objects[0];
+  const id = original.spec.assets[0].id;
+  const control = (action, expectedRevision, input = {}) =>
+    flow.harness.takeOverModel(flow.id, { assetKey: id, expectedRevision, action, ...input });
+  let p = await control('pause', original.spec.assets[0].productionRevision);
+  await flow.restart();
+  p = flow.repo.get(flow.id);
+  assert.equal(p.spec.assets[0].productionPaused, true);
+  assert.deepEqual(p.scene.objects[0], oldSlot);
+  p = await control('resume', p.spec.assets[0].productionRevision);
+  assert.equal(p.spec.assets[0].productionPaused, false);
+  assert.equal(p.spec.assets[0].modelCandidate.version, 1);
+  p = await control('pause', p.spec.assets[0].productionRevision);
+  const originalBrief = p.artifacts.find(f => f.kind === 'brief' && f.assetKey === id);
+  const description = '灰蓝搪瓷炉身，炉门独立转动，炉门加宽。';
+  await control('adopt', p.spec.assets[0].productionRevision, {
+    stage: 'brief', baseArtifactId: originalBrief.id, description,
+  });
+  const next = await flow.pending(2);
+  const currentBrief = next.artifacts.find(f => f.kind === 'brief' && f.source === 'manual');
+  assert.equal(JSON.parse(flow.repo.file(currentBrief.url).bytes).description, description);
+  assert.equal(currentBrief.baseArtifactId, originalBrief.id);
+  assert.deepEqual(next.scene.objects[0], oldSlot);
+  await flow.decide(2, 'approve');
+  const placed = await flow.until(p => p.status === 'review');
+  assert.match(placed.scene.objects[0].assetVersion, /@2$/);
+  assert.deepEqual(placed.scene.objects[0].anchors, oldSlot.anchors);
+});

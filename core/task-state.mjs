@@ -30,22 +30,41 @@ export const task = (op, deps = [], asset = null) => ({
 export const assetRow = (p, t) => p.spec.assets.find((a) => a.id === t.assetKey);
 export const getTask = (p, k) => p.tasks.find((t) => t.key === k);
 export const artifactsFor = (p, kind, key) =>
-  p.artifacts.filter((a) => a.kind === kind && a.assetKey === key);
+  p.artifacts.filter((a) => !a.superseded && a.kind === kind && a.assetKey === key);
 export const lastFile = (p, kind, key) => artifactsFor(p, kind, key).at(-1);
+// The project-wide final check depends on every model; grayboxing and the
+// other assets can still advance while one artist is taking over.
+export function pausedForTask(p, t) {
+  if (t.op === 'check') return p.spec.assets.some((asset) => asset.productionPaused);
+  return Boolean(t.assetKey && assetRow(p, t)?.productionPaused);
+}
+
+export function canClaimTask(p, t) {
+  return Boolean(t && ['queued', 'waiting'].includes(t.status) &&
+    !pausedForTask(p, t) && t.deps.every((key) => done(getTask(p, key))));
+}
+
+export function ownsClaim(p, snapshot, task) {
+  const current = getTask(p, task.key);
+  return current?.status === 'running' && current.attempt === task.attempt &&
+    (assetRow(p, task)?.productionRevision ?? 0) === (assetRow(snapshot, task)?.productionRevision ?? 0) &&
+    !pausedForTask(p, task);
+}
+
 export function recompute(p) {
   if (['complete', 'draft'].includes(p.status)) return;
-  if (done(getTask(p, 'check'))) {
+  const paused = p.spec.assets.some((asset) => asset.productionPaused);
+  if (!paused && done(getTask(p, 'check'))) {
     p.status = 'review';
     return;
   }
   const active = p.tasks.some(
     (t) =>
-      ['running', 'waiting'].includes(t.status) ||
-      (t.status === 'queued' && t.deps.every((k) => done(getTask(p, k)))),
+      (t.status === 'running' && !pausedForTask(p, t)) || canClaimTask(p, t),
   );
   p.status = active
     ? 'running'
-    : p.tasks.some((t) => ['failed', 'blocked'].includes(t.status))
+    : paused || p.tasks.some((t) => ['failed', 'blocked'].includes(t.status))
       ? 'attention'
       : 'running';
 }

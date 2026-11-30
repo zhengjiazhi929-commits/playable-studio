@@ -2,7 +2,7 @@ import { LABELS } from '../agents/planning/parse-spec.mjs';
 import { problem } from '../core/errors.mjs';
 import { log, now } from '../core/events.mjs';
 import { addArtifact, done, finishTask, getTask, recompute } from '../core/task-state.mjs';
-import { checkedManualModel, recordDecision, revisionStart, queueModelRevision } from '../review/model-review.mjs';
+import { checkedManualModel, recordDecision, diagnoseRevision, queueModelRevision } from '../review/model-review.mjs';
 
 export function addModelTasks(ensure, asset, after) {
   let dependency = after;
@@ -12,24 +12,34 @@ export function addModelTasks(ensure, asset, after) {
   return dependency;
 }
 
-export function reviewModel(repo, id, input) {
-  return repo.change(id, (p) => {
-    const row = p.spec.assets.find((a) => a.id === input.assetKey);
-    const candidate = row?.modelCandidate;
-    const review = getTask(p, 'review:' + input.assetKey);
-    if (!candidate || !review || candidate.version !== input.version)
-      throw problem(409, '候选模型已变化，请打开当前版本再处理。');
-    if (!['approve', 'revise', 'adopt'].includes(input.decision))
-      throw problem(422, '请选择采用、反馈返修或手改采用。');
-    if (candidate.status !== 'pending' || review.status !== 'blocked')
-      throw problem(409, '该候选模型已处理。');
+function pendingReview(p, input) {
+  const row = p.spec.assets.find(a => a.id === input.assetKey);
+  const candidate = row?.modelCandidate;
+  const review = getTask(p, 'review:' + input.assetKey);
+  if (!candidate || !review || candidate.version !== input.version)
+    throw problem(409, '候选模型已变化，请打开当前版本再处理。');
+  if (!['approve', 'revise', 'adopt'].includes(input.decision))
+    throw problem(422, '请选择采用、反馈返修或手改采用。');
+  if (row.productionPaused || candidate.status !== 'pending' || review.status !== 'blocked')
+    throw problem(409, '该候选模型已暂停或已处理。');
+  return { row, candidate, review };
+}
 
+export function reviewModel(repo, id, input, env) {
+  const snapshot = repo.get(id);
+  const { row: initial } = pendingReview(snapshot, input);
+  const expected = initial.productionRevision ?? 0;
+  const commit = diagnosis => repo.change(id, p => {
+    const { row, candidate, review } = pendingReview(p, input);
+    if ((row.productionRevision ?? 0) !== expected)
+      throw problem(409, '资产在分析反馈期间已有新操作，请检查后重试。');
+    row.productionRevision = expected + 1;
     if (input.decision === 'revise') {
-      const stage = revisionStart(input, row);
+      const stage = diagnosis.stage;
       const feedback = input.feedback.trim();
-      recordDecision(row, candidate, 'revise', { feedback, fromStage: stage });
+      recordDecision(row, candidate, 'revise', { feedback, fromStage: stage, diagnosis });
       queueModelRevision(p, row, candidate, feedback, stage);
-      log(p, 'feedback', row.name + ' v' + candidate.version + ' 由美术退回：' + feedback, review.key);
+      log(p, 'feedback', row.name + ' v' + candidate.version + ' 由美术退回：' + diagnosis.reason, review.key, { feedback, diagnosis });
     } else {
       let selected, manualValidationUrl;
       if (input.decision === 'adopt') {
@@ -43,7 +53,8 @@ export function reviewModel(repo, id, input) {
         const revisions = (row.modelReviewHistory || []).filter((r) => r.decision === 'revise');
         // Once an artist changes the brief, the original text no longer proves
         // the final model's colour or use. Keep feedback as history only.
-        const features = revisions.length
+        const changed = revisions.length > 0 || p.artifacts.some(f => f.assetKey === row.id && f.source === 'manual');
+        const features = changed
           ? { description: row.name, revisionNotes: revisions.map((r) => r.feedback) }
           : { description: row.description, requirements: row.requirements };
         selected = {
@@ -64,7 +75,7 @@ export function reviewModel(repo, id, input) {
             assetKey: row.id,
             candidateVersion: candidate.version,
             reviewedAt,
-            featureEvidence: revisions.length ? 'unverified-after-revision' : 'reviewed-brief',
+            featureEvidence: changed ? 'unverified-after-revision' : 'reviewed-brief',
           },
         };
         if (repo.cards().some((c) => c.id === selected.id && c.version === selected.version))
@@ -86,6 +97,9 @@ export function reviewModel(repo, id, input) {
     }
     recompute(p);
   });
+  if (input.decision !== 'revise') return commit();
+  const diagnosis = diagnoseRevision(repo, snapshot, initial, input, env);
+  return diagnosis instanceof Promise ? diagnosis.then(commit) : commit(diagnosis);
 }
 
 export function replaceFailedAsset(repo, id, input) {
@@ -93,7 +107,7 @@ export function replaceFailedAsset(repo, id, input) {
     const row = p.spec.assets.find((a) => a.id === input.assetKey);
     const tasks = p.tasks.filter((t) => t.role === 'art' && t.assetKey === input.assetKey);
     if (
-      !row ||
+      !row || row.productionPaused ||
       !tasks.some((t) => t.op !== 'review' && ['blocked', 'failed'].includes(t.status)) ||
       tasks.some((t) => ['running', 'waiting'].includes(t.status))
     )
@@ -106,6 +120,7 @@ export function replaceFailedAsset(repo, id, input) {
         t.error = null;
       }
     row.output = { id: card.id, version: card.version, url: card.url };
+    row.productionRevision = (row.productionRevision ?? 0) + 1;
     const checked = getTask(p, 'import:' + row.id);
     const prior = row.modelCandidate;
     const candidate = {

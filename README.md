@@ -83,6 +83,26 @@ npm start
 | 确认当前场景 | `POST /approve`，提交场景 `version` 与实际查看的 `witnessUrl`。本地可同时传 `image: {dataUrl: "..."}`，或先用 `POST /witness` 存图。同版本替换待审截图须携带旧图的 `expectedWitnessUrl`。引擎项目验收前会再次核对现场版本。 |
 | 查看历史 | `GET /approvals` 返回各次通过的版本、当时的场景快照与截图地址。旧项目升级时仅归档仍然保存的验收证据。 |
 
+### 制作中接手单个模型
+
+`POST /api/projects/{项目ID}/model-production` 接受 `assetKey`、`expectedRevision` 和 `action`。从项目的 `spec.assets[]` 读取该资产的 `productionRevision`，首次尚无此字段时传 `0`。每次成功操作后使用返回的新版本号。遇到 `409` 时重新读取项目，避免覆盖其他人刚提交的修改。
+
+| 操作 | 提交内容 | 后续行为 |
+| --- | --- | --- |
+| 暂停 | `action: "pause"` | 该资产暂停并保留已有产物，其他资产可继续。服务重启后仍保持暂停。供应商已受理的任务可能继续运行，其迟到结果不会推进已暂停或改版的资产。 |
+| 原样继续 | `action: "resume"` | 从暂停处继续，已记录的供应商任务可以接着查询。 |
+| 按意见返工 | `action: "revise"`、`feedback`，可选 `fromStage` | 公司模式下，3D Agent 结合当前概念图、组件和可用的模型视图判断先改哪一步。证据不足时返回 `422 REVISION_CLARIFICATION_REQUIRED`，美术可补充意见或指定起点。本地模式支持明确指定阶段或含义清楚的阶段反馈。 |
+| 采用手改产物 | `action: "adopt"`、`stage`、`baseArtifactId` 及下表的内容 | 保存为该资产的新版本，使用手改内容继续后续步骤。单个分件的修改会保留其他分件。 |
+
+先暂停，再选择继续、返工或采用。编辑时保存当前产物的 `id` 作为 `baseArtifactId`。可在项目 `artifacts` 中按 `assetKey`、`kind` 和分件的 `part` 找到最新且未标记 `superseded` 的产物。
+
+| 手改阶段 | 附加内容 |
+| --- | --- |
+| 美术描述 `brief` | `description`，填写修改后的完整描述 |
+| 概念图 `concept` | `image: {dataUrl: "..."}`，提交改好的图片 |
+| 分件图 `segment` | `part` 填规格中的分件名，`image` 提交该分件改好的图片 |
+| 模型 `model` | 先通过 `POST /api/library` 上传 GLB，再提交 `assetId` 和 `assetVersion`。后端校验通过即采用，可继续替换场景占位或上一版模型。 |
+
 ### 连接编辑器
 
 仓库提供 Cocos Creator 3.8 扩展。将 `capabilities/mcp/cocos-studio-bridge/` 复制为目标工程的 `extensions/studio-scene-bridge/`，在扩展管理器启用，打开已保存的目标场景，从扩展菜单选择「启动美术地编 MCP」。工作台的 `STUDIO_ENGINE_MCP_URL` 填 `http://127.0.0.1:4396/mcp`。如设置令牌，应让编辑器进程和工作台读取同一 `STUDIO_ENGINE_MCP_KEY`。扩展仅监听本机。安装与启用由目标工程负责人执行。

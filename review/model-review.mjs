@@ -1,9 +1,12 @@
+import { modelInputSnapshot } from '../agents/model-3d/diagnose-revision.mjs';
 import { getAssetVersion } from '../assets/catalog.mjs';
 import { validateModel } from '../capabilities/tools/model-production/tools.mjs';
 import { addArtifact, assetRow, getTask, lastFile } from '../core/task-state.mjs';
 import { problem } from '../core/errors.mjs';
 import { log, now } from '../core/events.mjs';
 import { lacksAppearanceApproval } from '../assets/asset-requirements.mjs';
+
+export { diagnoseRevision, revisionStart } from '../agents/model-3d/diagnose-revision.mjs';
 
 export function checkedManualModel(repo, row, assetId, version) {
   const card = getAssetVersion(repo, assetId, version);
@@ -28,6 +31,7 @@ export function stageModelReview(repo, project, task, modelUrl, validation) {
     url: modelUrl,
     conceptUrl: lastFile(project, 'concept', asset.id)?.url,
     validationUrl,
+    artInputs: modelInputSnapshot(project, asset),
     styleVersion: project.styleVersion,
     createdAt: now(),
     status: 'pending',
@@ -40,26 +44,10 @@ export function stageModelReview(repo, project, task, modelUrl, validation) {
 
 const stages = ['concept', 'segment', 'model'];
 
-// The artist may select a stage explicitly. Ambiguous visual feedback restarts
-// from the concept, so the same wording reaches all dependent media tools.
-export function revisionStart(input, asset) {
-  if (typeof input.feedback !== 'string' || !input.feedback.trim() || input.feedback.length > 3000)
-    throw problem(422, '请填写 1–3000 字的模型修改意见。');
-  if (input.fromStage != null && !stages.includes(input.fromStage))
-    throw problem(422, '返修起点须为 concept、segment 或 model。');
-  let stage = input.fromStage;
-  if (!stage) {
-    if (/分件|切分|拆分|抠图|掩[码膜]|mask|segment/i.test(input.feedback)) stage = 'segment';
-    else if (/网格|面数|法线|转轴|铰链|枢轴|金属度|粗糙度|着色器|mesh|pivot|shader/i.test(input.feedback))
-      stage = 'model';
-    else stage = 'concept';
-  }
-  return stage === 'segment' && asset.parts.length === 1 ? 'model' : stage;
-}
-
 export function recordDecision(asset, candidate, decision, details = {}) {
   const entry = { ...candidate, decision, decidedAt: now(), ...details };
   (asset.modelReviewHistory ??= []).push(entry);
+  if (!candidate) return entry; // The artist can give feedback before a first candidate exists.
   asset.modelCandidate = {
     ...candidate,
     status: {
@@ -71,8 +59,16 @@ export function recordDecision(asset, candidate, decision, details = {}) {
   return entry;
 }
 
+export function supersedeModelArtifacts(project, assetKey, stages) {
+  for (const artifact of project.artifacts) {
+    const stage = artifact.kind === 'validation' ? 'import' : artifact.kind;
+    if (artifact.assetKey === assetKey && stages.includes(stage)) artifact.superseded = true;
+  }
+}
+
 export function queueModelRevision(project, asset, candidate, feedback, fromStage) {
   const downstream = stages.slice(stages.indexOf(fromStage)).concat('import', 'review');
+  supersedeModelArtifacts(project, asset.id, downstream);
   for (const op of downstream) {
     const t = project.tasks.find((t) => t.key === op + ':' + asset.id);
     Object.assign(t, {
@@ -89,6 +85,7 @@ export function queueModelRevision(project, asset, candidate, feedback, fromStag
       repairs: 0,
       reviewRound: candidate.version + 1,
       artistFeedback: feedback,
+      ...(op === 'concept' && candidate.conceptUrl ? { revisionBaseUrl: candidate.conceptUrl } : {}),
     });
   }
 }
