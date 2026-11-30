@@ -1,15 +1,102 @@
-# Playable Studio
+# Playable Studio · 游戏制作平台
 
-[游戏制作平台](./game-production/README.md) 将策划需求单转为资产清单、3D 模型和可编辑场景，由美术验收交付。玩法开发角色已预留。
+把策划需求单转成资产清单、模型和可编辑场景。首版支持本地完整试跑，以及按接口协议接入公司的模型与媒体服务。
 
 ## 本地启动
 
+在仓库根目录使用 Node.js 22.13 或更高版本运行以下命令。
+
 ```sh
-cd game-production
 npm ci
 npm start
 ```
 
-打开[本地工作台](http://127.0.0.1:4388/)。
+打开 [本地游戏制作平台](http://127.0.0.1:4388)。可粘贴需求，或导入 .docx、.txt、.md。Word 导入读取正文和表格里的文字。首页点「填入示例需求」，创建项目，然后开始制作。示例需求会复用本地柜台，新做一台有独立炉门的烤箱。若同一工作台已经制作过烤箱，下一次可以直接复用。
 
-平台的 [Agent](./game-production/agents/) 按角色组织，[生产流程](./game-production/workflows/) 定义任务的先后、并行和人工审核点，[后端编排器](./game-production/core/orchestrator.mjs) 根据这些条件安排执行。资产如何检索见 [资产库](./game-production/assets/)，数据库和文件如何保存见 [存储实现](./game-production/storage/)。
+本轮新增的逐模型审核、地编反馈与验收历史通过下方 HTTP 接口操作。示例烤箱通过结构检查后会停在「美术确认模型外观」。美术查看候选 GLB，确认后，地编才绑定正式烤箱。场景进入待验收后，可在「场景与验收」预览。本地项目支持浏览器抓图或上传，连接引擎的项目采用引擎返回的目标镜头截图。每次确认将该版截图与场景快照一并存档。待验收或已确认的场景可导出为 ZIP，包含整场景 GLB、独立模型与可编辑的 Cocos Creator 工程。
+
+本地模式用规则解析中文，生成可查看、可导入的程序化道具以验证流程。公司美术效果要用真实参考图和真实生成服务验收。对词表以外的物品，本地模式可以在需求末尾写一行「资产：甜点盘、吐司篮」。这类物件使用通用占位造型。
+
+## 源码导航
+
+| 目录 | 内容 |
+| --- | --- |
+| [apps/api](./apps/api/) · [apps/web](./apps/web/) | 后端入口及项目、资产接口；工作台页面和三维预览。 |
+| [agents](./agents/) | 制作规划、模型制作和地编的决策与执行。玩法开发角色预留。 |
+| [workflows](./workflows/) · [core](./core/) | 项目、单模型和场景的生产顺序；调度、任务状态、角色上下文、工具约束和事件。 |
+| [capabilities](./capabilities/) | 文档、媒体与场景工具，公司风格 Skill，模型网关与 Cocos MCP 客户端及编辑器扩展。 |
+| [assets](./assets/) | 上传模型、版本目录、Embedding 及候选检索。规划 Agent 决定复用版本，地编按版本把模型装入实例。 |
+| [review](./review/) | 单模型的美术意见与返修，场景实例核对、截图与验收留档。 |
+| [storage](./storage/) | SQLite 保存项目和资产卡等记录；模型文件和图片按内容哈希保存在本机。 |
+| [tests](./tests/) | 单元、跨模块、浏览器端到端测试及制作规划评估。 |
+
+## 制作流程
+
+| 负责人 | 输入与职责 | 产物 |
+| --- | --- | --- |
+| 制作规划 Agent | 解析策划原文与验收条件，逐项检索目录，以资产卡核对配色、用途、分件和风格；明确不符或指定新做时交给 3D 制作，证据不足时请人决定 | 带稳定 ID 的规格、按实例列出的场景清单、复用版本与待做模型 |
+| 3D 美术 Agent | 只接待做模型。读取风格 Skill、项目参考图和要求，依次生成美术描述、概念图、必要的分件图和 GLB，并核查材质、几何及独立部件 | 带版本的模型、概念图、分件图、校验证据 |
+| 地编 Agent | 需求解析后即可用占位模型搭建布局、镜头与灯光。正式模型获准后更新外观，按实例核对种类、数量、文件和版本。接入引擎后可按美术反馈局部调整 | 可编辑场景、镜头、灯光、场景检查报告与导出包 |
+| 玩法开发 Worker | 预留角色，首版关闭 | 后续接玩法实现与试玩验收 |
+
+三个 Agent 由后端编排器调度。每款资产独立检索、确认和排产。烤箱是否复用尚待决定时，柜台制作与占位场景都能继续。程序检查 GLB 的材质、几何和指定分件。若缺少独立炉门，程序将原因交给 3D Agent 有限次返修。结构通过后由美术看外观，选择采用、退回或提交手改模型。手改模型通过结构校验后直接采用。
+
+## 资产、上下文与恢复
+
+- SQLite 存项目原文、结构化规格、任务状态、远端生成任务 ID、事件和验收记录。模型与图片按内容哈希保存，同一内容复用同一份文件。项目资产引用保留具体版本。
+- 目录检索结合名称、标签和向量相似度。macOS 优先使用系统中文句向量，首次运行需要可用的 Swift 编译器和系统语言资源。本地向量不可用时显示关键词模式。公司模式可配置独立 Embedding 模型。样例资产不会进入公司模式候选。
+- 任务上下文按角色组装。3D Worker 读取当前对象、分件、风格、参考图及上轮问题。地编读取实例和布局规格。项目原始资料、版本和历史决策都可以在工作台查回。
+- 服务启动时从 SQLite 恢复中断任务。外部媒体任务先记录稳定的幂等键，收到任务 ID 后通过轮询取结果。公司适配器必须支持同一幂等键返回同一任务。人工重试终态失败任务会消耗一次新的生成机会。
+- 默认服务只监听本机，数据保存在 `.art-data/`。可用 `STUDIO_DATA_DIR` 指定其他目录。备份时请先停止服务并复制整个目录，包含 SQLite 和文件内容。项目和凭证均不提交到仓库。
+- 升级已有工作区后，在仓库根目录运行 `npm start`。启动时分别查找数据库和 `.env`，依次使用根目录、原 `game-production/`、更早的 `art-studio/` 中已有的文件。
+
+## 配置公司服务
+
+复制 `.env.example` 为 `.env` 后填写本机配置并重启。界面会标明已配置的服务；是否能实际生成需通过当前项目运行来验证。
+
+| 配置 | 接口要求 |
+| --- | --- |
+| `STUDIO_MODEL_URL`、`STUDIO_MODEL_KEY`、`STUDIO_MODEL` | 兼容 `POST chat/completions` 且支持 JSON 输出。美术描述请求需要视觉输入，会附项目选择的真实图片。 |
+| `STUDIO_SCENE_MODEL` | 填写公司网关实际分配的地编模型 ID，例如公司开通的 GPT-6.2 Astra。实时地编要求网关支持带图输入和指定函数的工具调用。 |
+| `STUDIO_EMBEDDING_MODEL` | 通过同一根路径下的 `POST embeddings` 生成查询和资产卡片向量。 |
+| `STUDIO_ART_URL`、`STUDIO_ART_KEY` | 公司媒体适配器。支持概念图、组件拆分和图生 3D 三种任务，使用下述协议。 |
+| `STUDIO_ENGINE_MCP_URL`、`STUDIO_ENGINE_MCP_KEY` | 可选的编辑器 HTTP MCP 地址和令牌。公司模式配置桥后，制作任务会自动连接已运行的桥，先搭占位场景，正式模型就绪后绑定。 |
+
+公司模式新建项目时需选参考图、填写风格版本，可以贴公司规范。示例图仅作演示。上游厂商协议有差异，具体厂商接入需在公司侧适配。测试包含模拟网关；真实公司凭证和原生编辑器联调仍需在目标环境完成。
+
+### 媒体任务协议
+
+`POST {STUDIO_ART_URL}/jobs` 带 `Authorization: Bearer …` 和 `Idempotency-Key`。请求体包含 `stage`（`concept`、`segment` 或 `model`）、`asset` 与 `inputs`。每条输入含 `role`、`mime` 和实际图片的 `base64`，分件另含 `part`。公司适配器负责把这三种任务调用到实际供应商。
+
+返回 `{id,status,files?,error?}`，状态为 `waiting`、`done` 或 `failed`。使用 `GET /jobs/{id}` 查询已提交任务。完成后每个文件包含 `mime` 与 `base64` 或可下载的同源 `url`。拆分结果须逐项提供规格中的 `part`，模型需返回自包含 GLB 2.0。外部贴图和压缩网格的导入能力以校验结果为准。
+
+### 美术审核与返修接口
+
+以下路径均以 `/api/projects/{项目ID}` 为前缀。读取项目即可取得资产键、候选 GLB 地址和当前版本号。
+
+| 操作 | 请求和结果 |
+| --- | --- |
+| 查看候选模型 | `GET /api/projects/{项目ID}`。找到 `spec.assets[].modelCandidate`，打开其 `url` 查看该版 GLB。 |
+| 决定模型去向 | `POST /model-review`，提交 `assetKey`、候选 `version` 及 `decision`。采用填 `approve`。返修填 `revise` 和 `feedback`，可选起点 `concept`、`segment` 或 `model`，放在 `fromStage`。手改后先通过 `POST /api/library` 上传 GLB，再用 `adopt` 提交其 `assetId` 和 `assetVersion`。 |
+| 给地编反馈 | `POST /scene-agent`，提交当前场景 `version`、`mode: "feedback"`、`feedback` 和可调整的实例 `editableIds`。可附 `lockedIds`，或单独用 `allowCamera`、`allowLight` 授权调整。验收时使用返回的新版本和截图。 |
+| 采用引擎中手调的现场 | `POST /scene-agent`，提交 `version` 和 `mode: "adopt"`。读取编辑器现场、核对模型、抓取当前目标镜头并归档，一次完成。 |
+| 确认当前场景 | `POST /approve`，提交场景 `version` 与实际查看的 `witnessUrl`。本地可同时传 `image: {dataUrl: "..."}`，或先用 `POST /witness` 存图。同版本替换待审截图须携带旧图的 `expectedWitnessUrl`。引擎项目验收前会再次核对现场版本。 |
+| 查看历史 | `GET /approvals` 返回各次通过的版本、当时的场景快照与截图地址。旧项目升级时仅归档仍然保存的验收证据。 |
+
+### 连接编辑器
+
+仓库提供 Cocos Creator 3.8 扩展。将 `capabilities/mcp/cocos-studio-bridge/` 复制为目标工程的 `extensions/studio-scene-bridge/`，在扩展管理器启用，打开已保存的目标场景，从扩展菜单选择「启动美术地编 MCP」。工作台的 `STUDIO_ENGINE_MCP_URL` 填 `http://127.0.0.1:4396/mcp`。如设置令牌，应让编辑器进程和工作台读取同一 `STUDIO_ENGINE_MCP_KEY`。扩展仅监听本机。安装与启用由目标工程负责人执行。
+
+地编依次通过 `art_read_scene` 读取现场、`art_edit_scene` 提交带预期版本的局部修改，再读回保存结果并用 `art_capture_camera` 截取目标镜头。后端会校验可修改实例、镜头与灯光的授权范围。人工手调采用仅需读取和截图。Unity 需另配实现相同工具的桥；仓库内的原生扩展与工程导出面向 Cocos。
+
+## 测试
+
+```sh
+npm test
+```
+
+测试覆盖模型和分件产物、工具协议、资产混合复用、场景替换、版本冲突、人工验收、持久化和工程导出。浏览器回归使用临时数据库，运行 `npx playwright install chromium` 后执行 `npm run test:browser`；也可以用 `CHROME_PATH` 指向本机 Chrome 可执行文件。
+
+运行 `npm run test:eval` 可核对本地规划提取出的物件、数量及分件。仓库附带一个示例；团队可用原需求和美术从成品整理的标注替换它。见[评估说明](./tests/agent-eval/README.md)。
+
+首页的烘焙厨房插画由 ImageGen 为示例入口生成。实际场景预览来自本次生产管线输出的 GLB。

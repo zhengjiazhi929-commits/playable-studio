@@ -9,12 +9,20 @@ import { cliSettings, createStudio } from '../../apps/api/server.mjs';
 test('升级后可读取原项目，已有新目录数据库或显式设置时优先采用', async (t) => {
   const checkout = await mkdtemp(join(tmpdir(), 'game-production-upgrade-'));
   t.after(() => rm(checkout, { recursive: true, force: true }));
-  const app = join(checkout, 'game-production');
-  const previous = join(checkout, 'art-studio');
+  const app = join(checkout, 'repo');
+  const previous = join(app, 'art-studio');
+  const recent = join(app, 'game-production');
   const newData = join(app, '.art-data');
   const oldData = join(previous, '.art-data');
+  const recentData = join(recent, '.art-data');
   await mkdir(newData, { recursive: true });
+  // A sibling project with the old name must never supply this checkout's settings or data.
+  const sibling = join(checkout, 'art-studio');
+  await mkdir(join(sibling, '.art-data'), { recursive: true });
+  await writeFile(join(sibling, '.env'), 'PORT=4999\n');
+  await writeFile(join(sibling, '.art-data/studio.sqlite'), '');
   assert.equal(cliSettings(app, {}).directory, newData);
+  assert.equal(cliSettings(app, {}).env.PORT, undefined);
 
   const old = new Repository(oldData);
   try {
@@ -29,6 +37,19 @@ test('升级后可读取原项目，已有新目录数据库或显式设置时�
   } finally {
     await studio.close();
   }
+  const recentRepo = new Repository(recentData);
+  try {
+    recentRepo.create({ id: 'recent', status: 'draft', title: '上版项目', updatedAt: '2026-11-29' });
+  } finally {
+    recentRepo.close();
+  }
+  const upgraded = createStudio(cliSettings(app, {}));
+  try {
+    assert.equal(upgraded.repo.directory, recentData);
+    assert.equal(upgraded.repo.get('recent').title, '上版项目');
+  } finally {
+    await upgraded.close();
+  }
   const fresh = new Repository(newData);
   fresh.close();
   assert.equal(cliSettings(app, {}).directory, newData);
@@ -37,6 +58,9 @@ test('升级后可读取原项目，已有新目录数据库或显式设置时�
   await writeFile(join(previous, '.env'), 'STUDIO_DATA_DIR=./legacy-data\nOLD_SETTING=present\nPORT=4390\n');
   assert.equal(cliSettings(app, {}).directory, join(previous, 'legacy-data'));
   assert.equal(cliSettings(app, { PORT: '9000' }).env.PORT, '9000');
+  await writeFile(join(recent, '.env'), 'STUDIO_DATA_DIR=./custom\nPORT=4392\n');
+  assert.equal(cliSettings(app, {}).directory, join(recent, 'custom'));
+  assert.equal(cliSettings(app, {}).env.PORT, '4392');
   await writeFile(join(app, '.env'), 'PORT=4391\n');
   const selected = cliSettings(app, {});
   assert.equal(selected.env.PORT, '4391');

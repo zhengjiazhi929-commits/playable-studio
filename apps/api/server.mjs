@@ -16,10 +16,10 @@ import { libraryRoute } from './routes/library.mjs';
 const root = fileURLToPath(new URL('../../', import.meta.url));
 // A pull renames tracked source files but leaves ignored databases and configuration in place.
 function persistedFile(appDirectory, relative) {
-  const current = resolve(appDirectory, relative);
-  if (existsSync(current)) return current;
-  const previous = resolve(appDirectory, '..', 'art-studio', relative);
-  return existsSync(previous) ? previous : current;
+  const candidates = ['', 'game-production', 'art-studio'].map((folder) =>
+    resolve(appDirectory, folder, relative),
+  );
+  return candidates.find((file) => existsSync(file)) ?? candidates[0];
 }
 
 export function cliSettings(appDirectory = root, ambient = process.env) {
