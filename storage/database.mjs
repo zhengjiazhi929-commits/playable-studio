@@ -22,6 +22,7 @@ export class Repository {
       CREATE TABLE IF NOT EXISTS files(hash TEXT PRIMARY KEY, mime TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS assets(id TEXT NOT NULL, version INTEGER NOT NULL, card TEXT NOT NULL, PRIMARY KEY(id,version));
       CREATE TABLE IF NOT EXISTS embeddings(content_key TEXT PRIMARY KEY, vector TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS model_settings(id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, state TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS scene_approvals(project TEXT NOT NULL, version INTEGER NOT NULL,
         receipt TEXT NOT NULL, PRIMARY KEY(project,version));
     `);
@@ -93,6 +94,24 @@ export class Repository {
   }
   putVector(key, vec) {
     this.db.prepare('INSERT OR REPLACE INTO embeddings VALUES(?,?)').run(key, JSON.stringify(vec));
+  }
+  modelSettings() {
+    return this.db.prepare('SELECT revision, state FROM model_settings WHERE id=1').get();
+  }
+  putModelSettings(revision, state) {
+    this.db.prepare('INSERT OR REPLACE INTO model_settings VALUES(1,?,?)').run(revision, JSON.stringify(state));
+  }
+  pendingMediaProviders() {
+    const pins = this.db.prepare(`
+      SELECT DISTINCT json_extract(task.value, '$.mediaRoute.providerId') AS id
+      FROM projects, json_each(projects.state, '$.tasks') AS task
+      WHERE json_extract(task.value, '$.mediaRoute.providerId') IS NOT NULL
+        AND json_extract(task.value, '$.requestKey') IS NOT NULL
+        AND NOT coalesce(json_extract(task.value, '$.terminalFailure'), 0)
+        AND json_extract(task.value, '$.status') NOT IN ('done', 'skipped')`).all().map(row => row.id);
+    if (this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='media_reservations'").get())
+      pins.push(...this.db.prepare('SELECT DISTINCT provider_id AS id FROM media_reservations').all().map(row => row.id));
+    return pins;
   }
   approval(id, version) {
     const row = this.db

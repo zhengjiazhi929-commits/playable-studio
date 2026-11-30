@@ -1,6 +1,6 @@
 import { problem } from '../../core/errors.mjs';
 import { artifactsFor, done } from '../../core/task-state.mjs';
-import { askModel } from '../../capabilities/models/gateway.mjs';
+import { askModel, chatRoute } from '../../capabilities/models/gateway.mjs';
 import { modelReviewPreview } from '../../capabilities/tools/model-production/review-preview.mjs';
 import { validateModel } from '../../capabilities/tools/model-production/tools.mjs';
 
@@ -87,7 +87,7 @@ export function diagnoseRevision(repo, project, asset, input, env) {
       : (source === 'artist' ? '按美术指定从' : '按本地反馈中的明确要求从') + names[stage] + '返工。';
     return { stage, source, reason, evidence: [] };
   }
-  if (!env?.STUDIO_MODEL_URL || !env.STUDIO_MODEL_KEY || !env.STUDIO_MODEL)
+  if (!chatRoute(env, 'brief').configured)
     throw problem(409, '视觉研判需要已配置的公司模型网关，也可以由美术指定返工起点。', 'MODEL_GATEWAY_UNAVAILABLE');
   return diagnoseConnected(repo, project, asset, input.feedback.trim(), env);
 }

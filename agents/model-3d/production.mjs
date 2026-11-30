@@ -3,6 +3,7 @@ import { currentModelFeedback } from '../../assets/model-feedback.mjs';
 import { stageModelReview } from '../../review/model-review.mjs';
 import { artBrief } from './art-brief.mjs';
 import { askModel } from '../../capabilities/models/gateway.mjs';
+import { maxMediaWaitMs } from '../../capabilities/models/media-jobs.mjs';
 import {
   makeConcept,
   makeParts,
@@ -27,17 +28,17 @@ import {
 const sha = (s) => createHash('sha256').update(s).digest('hex');
 
 export class ModelProductionAgent {
-  constructor(repo, env, provider, pollMs) {
+  constructor(repo, env, mediaJobs, pollMs) {
     this.repo = repo;
     this.env = env;
-    this.provider = provider;
+    this.mediaJobs = mediaJobs;
     this.pollMs = pollMs;
   }
 
-  async execute(p, t, change, signal) {
+  async execute(p, t, change, signal, lease) {
     const a = assetRow(p, t),
       repo = this.repo,
-      env = this.env;
+      env = { ...this.env, modelSignal: AbortSignal.any([this.env.modelSignal, signal]) };
     switch (t.op) {
       case 'brief': {
         const brief = await artBrief(
@@ -54,12 +55,12 @@ export class ModelProductionAgent {
       case 'concept':
       case 'segment':
       case 'model':
-        return this.media(p, t, change, signal);
+        return this.media(p, t, change, signal, lease);
       case 'import': {
         const file = lastFile(p, 'model', a.id);
         if (!file) throw problem(422, '缺少已生成的模型文件。');
         const result = validateModel(repo.file(file.url).bytes, a);
-        if (!result.ok) return this.repair(p, t, result.issues);
+        if (!result.ok) return this.repair(p, t, result.issues, env);
         return completeWith((project, task) => stageModelReview(repo, project, task, file.url, result));
       }
       case 'review':
@@ -71,7 +72,7 @@ export class ModelProductionAgent {
         throw problem(403, '未知模型制作任务。');
     }
   }
-  async repair(p, t, issues) {
+  async repair(p, t, issues, env) {
     const reason = issues.join('；').slice(0, 500);
     const outputs = artifactsFor(p, 'model', t.assetKey).filter(
       (f) => (f.reviewRound || 1) === (t.reviewRound || 1),
@@ -80,7 +81,7 @@ export class ModelProductionAgent {
     if (p.mode === 'local' || outputs.length >= PROVIDER_LIMIT || t.lastIssue === signature)
       throw problem(422, '模型校验未通过，已转人工：' + reason);
     const decision = await askModel(
-      this.env,
+      env,
       'art',
       '根据校验结果选择有限返修步骤。输出 step 为 model、segment 或 human；reason 解释。仅分件缺失且有独立部件要求才选择 segment。',
       { issues, asset: assetRow(p, t), attempt: outputs.length },
@@ -102,7 +103,7 @@ export class ModelProductionAgent {
       log(s, 'repair', '根据真实校验结果返回 ' + labels[decision.step] + '：' + reason, j.key);
     };
   }
-  async media(p, t, change, signal) {
+  async media(p, t, change, signal, lease) {
     const a = assetRow(p, t),
       repo = this.repo,
       key = a.id;
@@ -148,22 +149,14 @@ export class ModelProductionAgent {
       else files = [{ bytes: makeModel(a, makeParts(a)), mime: 'model/gltf-binary' }];
       return (s, j) => outputs(s, j, files);
     }
-    if (!this.provider) throw problem(503, '图像／分件／图生 3D 服务未配置，任务已保留。');
-    if (Date.now() - t.beganPollingAt > 25 * 60 * 1000)
+    if (Date.now() - t.beganPollingAt > maxMediaWaitMs)
       throw problem(409, '已达到本轮等待上限，保留原服务任务 ID。');
-    let result;
-    if (t.remote?.id) {
-      result = await this.provider.poll(t.remote.id, { signal });
-    } else {
-      const source = (url, role, part) => ({ ...repo.file(url), role, part });
+    const result = await this.mediaJobs.dispatch(p, t, lease, change, () => {
+      const source = (url, role, part) => ({ url, role, part });
       const inputs = t.op === 'concept'
         ? p.references.map((r) => source(r.url, 'reference'))
         : visualInputs.map(f => source(f.url, f.kind === 'segment' ? 'part' : 'concept', f.part));
       const brief = JSON.parse(repo.file(briefFile.url).bytes);
-      const round = t.reviewRound ? '/review-' + t.reviewRound : '';
-      const revision = a.productionRevision ? '/revision-' + a.productionRevision : '';
-      const requestKey = t.requestKey || sha(p.id + '/' + t.key + '/' + t.repairs + round + revision);
-      if (!change((_, job) => { job.requestKey = requestKey; })) return;
       const recent = currentModelFeedback(a).slice(-4);
       const instructions = recent.map(r => (r.version ? '修改候选 v' + r.version : '制作中修改') + '：' + r.feedback);
       if (t.artistFeedback && !recent.some((r) => r.feedback === t.artistFeedback))
@@ -171,7 +164,7 @@ export class ModelProductionAgent {
       const previousConcept = t.revisionBaseUrl || a.modelCandidate?.conceptUrl || concept?.url;
       if (t.op === 'concept' && t.artistFeedback && previousConcept)
         inputs.push(source(previousConcept, 'concept'));
-      result = await this.provider.submit({
+      return {
         stage: t.op,
         asset: {
           id: a.id,
@@ -187,11 +180,11 @@ export class ModelProductionAgent {
         },
         inputs,
         instructions: instructions.join('\n') || undefined,
-        idempotencyKey: requestKey,
-      }, { signal });
-    }
+      };
+    }, signal);
+    if (!result) return;
     // Persist provider identity before inspecting outputs; manual retry will query the same job.
-    if (result.id && !change((_, job) => { job.remote = { id: result.id }; })) return;
+    if (result.id && !change((_, job) => { job.remote = { id: result.id, ...(result.status !== 'waiting' && { finished: true }) }; })) return;
     if (result.status === 'failed') {
       change((_, job) => { job.terminalFailure = true; });
       throw problem(422, '供应商已确认本次生成失败。重试将提交新的生成任务。' + (result.error || ''));

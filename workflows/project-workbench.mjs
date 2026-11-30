@@ -124,7 +124,7 @@ export class ProjectWorkbench {
     if (project.plannedAt) return project;
     if (project.status !== 'draft') throw problem(409, '项目已进入制作流程。');
     if (project.mode === 'connected' && !integration.model)
-      throw problem(409, '项目使用公司模式，请先配置模型网关。');
+      throw problem(409, '请在「服务连接 → 模型设置」为「需求解析与项目规划」配置模型网关。');
     let spec;
     try {
       spec = await parseSpec(project.brief, project.mode, env);

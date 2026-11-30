@@ -13,6 +13,7 @@ import { body, json, send } from './http.mjs';
 import { projectRoute } from './routes/projects.mjs';
 import { libraryRoute } from './routes/library.mjs';
 import { probeEditors } from '../../capabilities/mcp/client/engine-bridge.mjs';
+import { ModelSettings, modelStages } from '../../capabilities/models/settings.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 // A pull renames tracked source files but leaves ignored databases and configuration in place.
@@ -47,7 +48,8 @@ const mimeTypes = {
 export function createStudio({ directory, env = process.env, ...options } = {}) {
   const dataDirectory = directory || env.STUDIO_DATA_DIR || dirname(persistedFile(root, '.art-data/studio.sqlite'));
   const repo = new Repository(resolve(dataDirectory));
-  const harness = new Harness(repo, env, options);
+  const modelSettings = new ModelSettings(repo, env);
+  const harness = new Harness(repo, env, { ...options, modelSettings });
   repo.archiveLegacyApprovals();
   harness.seed();
   harness.recover();
@@ -60,9 +62,20 @@ export function createStudio({ directory, env = process.env, ...options } = {}) 
       method = req.method;
     if (req.headers.origin && req.headers.origin !== 'http://' + host)
       throw problem(403, '仅接受工作台自己的来源。');
+    if (path === '/api/model-settings') {
+      if (method === 'GET') return json(res, modelSettings.publicView());
+      if (method !== 'PUT') throw problem(405, '模型设置支持 GET 和 PUT。');
+      if (req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json')
+        throw problem(415, '模型设置需要 application/json。');
+      const settings = modelSettings.save(await body(req, 512 * 1024));
+      for (const provider of settings.providers) harness.capacity?.setLimit(provider.id, provider.concurrency);
+      harness.kick();
+      return json(res, settings);
+    }
     if (path === '/api/status' && method === 'GET')
       return json(res, {
         integrations: harness.integration,
+        modelStages: Object.fromEntries(modelStages.map(stage => [stage, modelSettings.resolve(stage).configured])),
         editors: await probeEditors(env),
         embeddingBackend: harness.search.name,
         embeddingBackends: harness.search.backends,
@@ -122,12 +135,14 @@ export function createStudio({ directory, env = process.env, ...options } = {}) 
     server,
     repo,
     harness,
+    modelSettings,
     async close() {
-      await new Promise((resolve) => {
+      const httpClosed = new Promise((resolve) => {
         server.close(resolve);
         server.closeIdleConnections();
       });
-      await harness.settle();
+      // Closing the capacity queue also releases HTTP handlers waiting for a provider slot.
+      await Promise.all([httpClosed, harness.settle()]);
       repo.close();
     },
   };

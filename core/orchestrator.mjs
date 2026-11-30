@@ -3,7 +3,9 @@ import { imageUpload } from '../storage/files.mjs';
 import { AssetSearch } from '../assets/search.mjs';
 import { seedCatalog } from '../assets/catalog.mjs';
 import { makeReference } from '../capabilities/tools/model-production/tools.mjs';
-import { createArtProvider } from '../capabilities/tools/model-production/provider.mjs';
+import { ModelSettings } from '../capabilities/models/settings.mjs';
+import { ProviderCapacity } from '../capabilities/models/provider-capacity.mjs';
+import { MediaJobs } from '../capabilities/models/media-jobs.mjs';
 import { ModelProductionAgent } from '../agents/model-3d/production.mjs';
 import { migrateLegacyModelReviews } from '../review/model-review.mjs';
 import { expand, runPlanningTask, resolveMatch } from '../workflows/production.mjs';
@@ -30,30 +32,29 @@ const styleSkill = readFileSync(
 export class Harness {
   constructor(repository, env = process.env, options = {}) {
     this.repo = repository;
-    this.env = env;
+    this.modelSettings = options.modelSettings || new ModelSettings(repository, env);
+    this.capacity = new ProviderCapacity(() => this.kick());
+    this.modelAbort = new AbortController();
+    this.env = { ...env, modelSettings: this.modelSettings, capacity: this.capacity, modelSignal: this.modelAbort.signal };
     this.search = options.search || new AssetSearch(repository, env);
-    this.provider =
-      options.provider ||
-      (env.STUDIO_ART_URL && env.STUDIO_ART_KEY
-        ? createArtProvider({ baseUrl: env.STUDIO_ART_URL, apiKey: env.STUDIO_ART_KEY })
-        : null);
     this.active = new Map();
     this.draining = new Set();
     this.closed = false;
     this.pumping = false;
     this.nextTimer = null;
     this.pollMs = options.pollMs ?? 3000;
-    const search = this.search;
+    this.mediaJobs = new MediaJobs(repository, this.modelSettings, this.capacity, options.provider, this.pollMs);
+    const search = this.search, settings = this.modelSettings;
     this.integration = {
-      model: Boolean(env.STUDIO_MODEL_URL && env.STUDIO_MODEL_KEY && env.STUDIO_MODEL),
+      get model() { return settings.resolve('planning').configured; },
       get embedding() { return Boolean(search.vectorAvailable ?? search.remote); },
-      art: Boolean(this.provider),
+      get art() { return ['concept', 'segment', 'model'].every(stage => settings.resolve(stage).configured || Boolean(options.provider)); },
       engine: Boolean(env.STUDIO_ENGINE_MCP_URL || env.STUDIO_COCOS_MCP_URL || env.STUDIO_UNITY_MCP_URL),
     };
-    this.modelAgent = new ModelProductionAgent(repository, env, this.provider, this.pollMs);
+    this.modelAgent = new ModelProductionAgent(repository, this.env, this.mediaJobs, this.pollMs);
     this.workbench = new ProjectWorkbench(this);
     this.conversation = new ProjectConversation(this);
-    this.sceneProduction = new SceneProduction(repository, env, () => this.kick());
+    this.sceneProduction = new SceneProduction(repository, this.env, () => this.kick());
   }
 
   seed() {
@@ -118,8 +119,8 @@ export class Harness {
       if (p.status !== 'draft') return;
       if (p.mode === 'connected' && (!p.references.some((r) => r.source === 'user') || !p.styleVersion))
         throw problem(422, '公司模式需要上传公司参考图并填写风格包版本。');
-      if (p.mode === 'connected' && !this.integration.model)
-        throw problem(409, '公司模型网关未就绪。可先运行本地样例。');
+      if (p.mode === 'connected' && !p.plannedAt && !this.integration.model)
+        throw problem(409, '请在「服务连接 → 模型设置」为「需求解析与项目规划」配置模型网关。');
       if (this.workbench.planning.has(id)) throw problem(409, '规格正在整理，请等待规划完成。');
       if (p.plannedAt && !p.spec.assets.length) throw problem(422, '开始制作前，请先在资产清单中添加至少一款模型。');
       p.tasks = [task('parse'), ...p.tasks.filter(t => t.op === 'feedback')];
@@ -148,11 +149,13 @@ export class Harness {
           }
         }
         if (done(getTask(p, 'parse'))) migrateLegacyModelReviews(p, this.repo);
-        for (const t of p.tasks)
+        for (const t of p.tasks) {
+          this.mediaJobs.restoreTask(p, t);
           if (t.status === 'running') {
             t.status = 'queued';
             if (!pausedForTask(p, t)) log(p, 'resume', '已恢复中断的任务，沿用原请求标识。', t.key);
           }
+        }
         finishPause(p);
         recompute(p);
       });
@@ -172,12 +175,10 @@ export class Harness {
   }
   kick(delay = 0) {
     if (this.closed) return;
-    if (delay > 0 && this.nextTimer) return;
-    if (delay === 0 && this.nextTimer) {
-      clearTimeout(this.nextTimer);
-      this.nextTimer = null;
-    }
-    if (this.nextTimer) return;
+    const wake = Date.now() + delay;
+    if (this.nextTimer && this.nextWake <= wake) return;
+    clearTimeout(this.nextTimer);
+    this.nextWake = wake;
     this.nextTimer = setTimeout(() => {
       this.nextTimer = null;
       this.pump();
@@ -189,10 +190,16 @@ export class Harness {
     this.pumping = true;
     let next = Infinity;
     try {
-      for (const s of this.repo.list().filter((p) => p.status === 'running')) {
+      this.mediaJobs.sweep(delay => this.kick(delay));
+      const projects = this.repo.list().filter((p) => p.status === 'running');
+      const offset = projects.findIndex(p => p.id === this.lastScheduledProject) + 1;
+      for (const s of [...projects.slice(offset), ...projects.slice(0, offset)]) {
         const p = this.repo.get(s.id);
         for (const t of p.tasks) {
-          if (this.active.size >= 4) break;
+          // Queued chat calls can be waiting for a rendering slot. Reserve a
+          // separate poll lane so existing renders can always finish and free it.
+          const poll = Boolean(t.requestKey || t.remote?.id) && ['concept', 'segment', 'model'].includes(t.op);
+          if (Array.from(this.active.values()).filter(run => run.poll === poll).length >= 4) continue;
           const k = s.id + '/' + t.key;
           if (this.active.has(k) || !canClaimTask(p, t)) continue;
           if (t.role === 'scene' && this.sceneProduction.editorBusy.has(s.id)) continue;
@@ -200,6 +207,8 @@ export class Harness {
             next = Math.min(next, t.nextAt - Date.now());
             continue;
           }
+          const lease = this.mediaJobs.admit(p, t);
+          if (lease === false) continue;
           const claimed = this.repo.change(s.id, (st) => {
             const item = getTask(st, t.key);
             item.status = 'running';
@@ -207,18 +216,20 @@ export class Harness {
             item.startedAt ??= now();
             item.beganPollingAt ??= Date.now();
           }, (st) => st.status === 'running' && canClaimTask(st, getTask(st, t.key)));
-          if (!claimed) continue;
+          if (!claimed) { this.mediaJobs.releaseUnsubmitted(lease); continue; }
           const controller = new AbortController();
-          const run = this.run(claimed, t.key, controller.signal)
+          const run = this.run(claimed, t.key, controller.signal, lease)
             .catch((e) => {
               console.error('任务状态写入失败', e.message);
             })
             .finally(() => {
               if (this.active.get(k)?.promise === run) this.active.delete(k);
               this.draining.delete(run);
+              this.mediaJobs.releaseUnsubmitted(lease);
               this.kick();
             });
-          this.active.set(k, { projectId: s.id, task: t, controller, promise: run });
+          this.active.set(k, { projectId: s.id, task: t, controller, promise: run, poll });
+          this.lastScheduledProject = s.id;
         }
       }
     } finally {
@@ -228,13 +239,15 @@ export class Harness {
   }
   async settle() {
     this.closed = true;
+    this.modelAbort.abort();
+    this.capacity.close();
     clearTimeout(this.nextTimer);
-    await Promise.allSettled([...this.draining, ...Array.from(this.active.values(), (run) => run.promise)]);
+    await Promise.allSettled([...this.draining, ...this.mediaJobs.sweeps, ...Array.from(this.active.values(), (run) => run.promise)]);
   }
   context(p, t) {
     return taskContext(p, t);
   }
-  async run(snapshot, key, signal) {
+  async run(snapshot, key, signal, lease) {
     const t = getTask(snapshot, key);
     // Fence partial provider writes, failures and final outputs against the
     // same attempt and artist revision inside the SQLite write transaction.
@@ -249,7 +262,7 @@ export class Harness {
         current.context = context;
         if (!t.remote?.id) log(p, 'tool', 'Harness 已校验角色、依赖和输入。', key);
       })) return;
-      const update = await this.action(snapshot, t, change, signal);
+      const update = await this.action(snapshot, t, change, signal, lease);
       if (update) change((p, current) => {
         update(p, current);
         if (current.op === 'parse' && done(current)) {
@@ -262,6 +275,11 @@ export class Harness {
       });
     } catch (error) {
       change((p, current) => {
+        if (this.closed) {
+          current.status = 'queued';
+          recompute(p);
+          return;
+        }
         current.error = String(error.message || error).slice(0, 650);
         current.status = [403, 409, 422, 503].includes(error.status) ? 'blocked' : 'failed';
         if (current.role === 'scene') {
@@ -279,12 +297,12 @@ export class Harness {
       });
     }
   }
-  async action(p, t, change, signal) {
+  async action(p, t, change, signal, lease) {
     switch (t.role) {
       case 'main':
         return runPlanningTask(p, t, this.search, this.env);
       case 'art':
-        return this.modelAgent.execute(p, t, change, signal);
+        return this.modelAgent.execute(p, t, change, signal, lease);
       case 'scene':
         return this.sceneProduction.execute(p, t, change);
       default:

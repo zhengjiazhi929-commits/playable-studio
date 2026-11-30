@@ -1,11 +1,11 @@
 import { problem } from '../../core/errors.mjs';
 
-export async function body(req) {
+export async function body(req, maxBytes = 48 * 1024 * 1024) {
   let size = 0;
   const chunks = [];
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > 48 * 1024 * 1024) throw problem(413, '上传大小超出限制。');
+    if (size > maxBytes) throw problem(413, '上传大小超出限制。');
     chunks.push(chunk);
   }
   try {

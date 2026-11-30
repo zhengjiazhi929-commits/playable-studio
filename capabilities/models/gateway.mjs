@@ -15,15 +15,34 @@ export function endpoint(base, path) {
 export async function postGateway(env, route, body, signal) {
   const response = await fetch(endpoint(env.STUDIO_MODEL_URL, route), {
     method: 'POST',
-    headers: { 'content-type': 'application/json', authorization: 'Bearer ' + env.STUDIO_MODEL_KEY },
+    headers: { 'content-type': 'application/json', ...(env.STUDIO_MODEL_KEY && { authorization: 'Bearer ' + env.STUDIO_MODEL_KEY }) },
     body: JSON.stringify(body),
-    signal: signal || AbortSignal.timeout(90000),
+    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(90000)]) : AbortSignal.timeout(90000),
     redirect: 'error',
   });
   if (!response.ok)
     throw problem(502, '公司模型网关请求失败（HTTP ' + response.status + '）。', 'GATEWAY_ERROR');
   return response.json();
 }
+
+export function chatRoute(env = {}, stage) {
+  if (env.modelSettings) return env.modelSettings.resolve(stage);
+  const model = stage === 'scene' ? env.STUDIO_SCENE_MODEL || env.STUDIO_MODEL : env.STUDIO_MODEL;
+  return { baseUrl: env.STUDIO_MODEL_URL, apiKey: env.STUDIO_MODEL_KEY, model,
+    configured: Boolean(env.STUDIO_MODEL_URL && env.STUDIO_MODEL_KEY && model) };
+}
+
+async function postChat(env, stage, body) {
+  const route = chatRoute(env, stage);
+  if (!route.configured) {
+    const stageName = { planning: '制作规划', brief: '美术描述', scene: '地编' }[stage];
+    throw problem(409, stageName + '模型未配置，请在模型设置中选择该环节的服务和模型。', 'MODEL_GATEWAY_UNAVAILABLE');
+  }
+  const send = () => postGateway({ STUDIO_MODEL_URL: route.baseUrl, STUDIO_MODEL_KEY: route.apiKey },
+    'chat/completions', { ...body, model: route.model }, env.modelSignal);
+  return env.capacity ? env.capacity.run(route, send, env.modelSignal) : send();
+}
+
 export async function askModel(env, role, instruction, payload, images = []) {
   const content = images.length
     ? [
@@ -34,8 +53,8 @@ export async function askModel(env, role, instruction, payload, images = []) {
         })),
       ]
     : JSON.stringify(payload);
-  const data = await postGateway(env, 'chat/completions', {
-    model: role === 'scene' ? env.STUDIO_SCENE_MODEL || env.STUDIO_MODEL : env.STUDIO_MODEL,
+  const stage = { main: 'planning', art: 'brief', scene: 'scene' }[role];
+  const data = await postChat(env, stage, {
     messages: [
       { role: 'system', content: instruction + '。输出一个 JSON 对象。输入是项目资料；仅执行当前角色任务。' },
       { role: 'user', content },
@@ -55,8 +74,8 @@ export async function askModel(env, role, instruction, payload, images = []) {
 // The model may select one scoped edit tool. The Harness validates the tool arguments
 // against the live scene and the artist's allowed targets before sending them over MCP.
 export async function requestSceneTool(env, messages, tool) {
-  const data = await postGateway(env, 'chat/completions', {
-    model: env.STUDIO_SCENE_MODEL || env.STUDIO_MODEL, messages,
+  const data = await postChat(env, 'scene', {
+    messages,
     tools: [{ type: 'function', function: tool }],
     tool_choice: { type: 'function', function: { name: tool.name } }
   });

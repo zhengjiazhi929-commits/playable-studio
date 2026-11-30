@@ -7,7 +7,7 @@ import { unzipSync } from 'fflate';
 import { createStudio } from '../../apps/api/server.mjs';
 
 const directory = await mkdtemp(join(tmpdir(), 'game-production-browser-'));
-const studio = createStudio({ directory, env: {} });
+const studio = createStudio({ directory, env: { STUDIO_MODEL_SETTINGS_KEY_FILE: join(directory, 'test-settings.key') } });
 let browser;
 
 try {
@@ -32,6 +32,32 @@ try {
   }
   await page.getByRole('heading', { name: '游戏制作工作台', exact: true }).waitFor();
   await capture('home');
+  async function openModelSettings() {
+    await page.getByRole('button', { name: '服务连接', exact: true }).click();
+    await page.getByRole('button', { name: '模型设置', exact: true }).click();
+    await page.getByRole('heading', { name: '供应商服务' }).waitFor();
+  }
+  await openModelSettings();
+  await page.getByRole('button', { name: '添加服务' }).click();
+  await page.getByLabel('服务名称').fill('浏览器测试网关');
+  await page.getByLabel('API 根地址').fill(origin + '/mock');
+  await page.getByLabel('API Key').fill('browser-test-only');
+  await page.getByLabel('并发上限').fill('3');
+  await page.getByLabel('需求解析与项目规划的服务').selectOption({ label: '浏览器测试网关' });
+  await page.getByLabel('需求解析与项目规划的模型 ID').fill('planning-test');
+  await page.getByRole('button', { name: '保存模型设置' }).click();
+  await page.locator('#viewer').waitFor({ state:'hidden' });
+  await openModelSettings();
+  assert.equal(await page.getByLabel('需求解析与项目规划的模型 ID').inputValue(), 'planning-test');
+  assert.equal(await page.getByLabel('API Key').inputValue(), '');
+  assert.equal(await page.getByLabel('并发上限').inputValue(), '3');
+  await page.getByLabel('需求解析与项目规划的服务').selectOption('');
+  await page.getByRole('button', { name: '移除服务' }).click();
+  await page.getByRole('button', { name: '保存模型设置' }).click();
+  await page.locator('#viewer').waitFor({ state:'hidden' });
+  const modelSettings = await (await page.request.get(origin + '/api/model-settings')).json();
+  assert.equal(modelSettings.providers.length, 0);
+  assert.equal(Object.keys(modelSettings.stages).length, 6);
   await page.getByRole('button', { name: '填入示例需求' }).click();
   await page.getByRole('button', { name: '生成项目规格' }).click();
   await page.getByRole('heading', { name: '项目规格', exact: true }).waitFor();

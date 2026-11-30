@@ -2,7 +2,7 @@ import { hasMediaSignature } from './media-format.mjs';
 
 /**
  * Generic company media gateway contract (not a vendor SDK).
- * POST <baseUrl>/jobs receives {stage, asset, instructions?, inputs:[{role,part?,mime,base64}]}.
+ * POST <baseUrl>/jobs receives {stage, model?, asset, instructions?, inputs:[{role,part?,mime,base64}]}.
  * Idempotency-Key is persisted by the caller across resumptions; servers must honour it.
  * GET <baseUrl>/jobs/<id> resumes a job without submitting again.
  * Both endpoints return {id,status:"waiting"|"done"|"failed",error?,files?:[{mime,part?,base64|url}]}.
@@ -113,7 +113,7 @@ export function createArtProvider({ baseUrl, apiKey = '', fetchImpl = fetch, tim
     }
   }
 
-  async function jobResponse(url, options, expectedId) {
+  async function jobResponse(url, options, expectedId, statusOnly = false) {
     const bytes = await fetchBytes(url, options, MAX_ENVELOPE);
     let data;
     try {
@@ -137,7 +137,20 @@ export function createArtProvider({ baseUrl, apiKey = '', fetchImpl = fetch, tim
           : '媒体任务失败。';
       return result;
     }
-    if (data.status === 'waiting') return result;
+    if (data.status === 'waiting' || statusOnly) return result;
+    try {
+      result.files = await outputFiles(data, options.signal);
+    } catch (error) {
+      // Polling the same completed job can retry a failed file download without
+      // paying for a second generation or holding a render slot.
+      error.finishedJobId = result.id;
+      throw error;
+    }
+    return result;
+  }
+
+  async function outputFiles(data, signal) {
+    const files = [];
     if (!Array.isArray(data.files) || data.files.length === 0 || data.files.length > 64)
       throw new MediaGatewayError('已完成的媒体任务缺少可用产物。');
     let total = 0;
@@ -164,19 +177,19 @@ export function createArtProvider({ baseUrl, apiKey = '', fetchImpl = fetch, tim
           throw new MediaGatewayError('产物地址必须属于已配置的媒体服务。');
         content = await fetchBytes(
           artifact.href,
-          { headers: { ...auth, accept: file.mime }, signal: options.signal },
+          { headers: { ...auth, accept: file.mime }, signal },
           Math.min(MAX_FILE, MAX_JOB - total),
         );
       } else throw new MediaGatewayError('媒体文件必须提供内嵌数据或同源下载地址。');
       total += content.length;
       if (content.length > MAX_FILE || total > MAX_JOB) throw new MediaGatewayError('媒体产物超过容量限制。');
-      result.files.push(normalizeMedia(file, content));
+      files.push(normalizeMedia(file, content));
     }
-    return result;
+    return files;
   }
 
   return {
-    async submit({ stage, asset, inputs, idempotencyKey, instructions } = {}, { signal } = {}) {
+    async submit({ stage, model, asset, inputs, idempotencyKey, instructions } = {}, { signal } = {}) {
       if (!stages.has(stage) || !validID(idempotencyKey))
         throw new MediaGatewayError('媒体任务种类或幂等键无效。');
       if (!asset || typeof asset.id !== 'string' || !asset.id.trim())
@@ -211,6 +224,7 @@ export function createArtProvider({ baseUrl, apiKey = '', fetchImpl = fetch, tim
       });
       const request = {
         stage,
+        ...(model && { model }),
         asset,
         inputs: list,
         ...(typeof instructions === 'string' && instructions ? { instructions } : {}),
@@ -220,14 +234,18 @@ export function createArtProvider({ baseUrl, apiKey = '', fetchImpl = fetch, tim
         signal,
         headers: { ...auth, 'content-type': 'application/json', 'idempotency-key': idempotencyKey },
         body: JSON.stringify(request),
+      }).catch(error => {
+        error.submissionAttempted = true;
+        throw error;
       });
     },
-    async poll(id, { signal } = {}) {
+    async poll(id, { signal, statusOnly = false } = {}) {
       if (!validID(id)) throw new MediaGatewayError('媒体任务 ID 格式无效。');
       return jobResponse(
         base + '/jobs/' + encodeURIComponent(id),
         { headers: { ...auth, accept: 'application/json' }, signal },
         id,
+        statusOnly,
       );
     },
   };

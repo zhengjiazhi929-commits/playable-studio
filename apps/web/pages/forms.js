@@ -46,9 +46,9 @@ export function wireCreation(status, onCreated) {
     form.elements.reference.required = connected;
     form.elements.styleVersion.required = connected;
     if (connected) $('#reference').open = true;
-    const configured = status.integrations?.model && status.integrations?.art;
+    const configured = status.modelStages ? Object.values(status.modelStages).every(Boolean) : status.integrations?.model && status.integrations?.art;
     $('#mode-help').textContent = connected
-      ? '使用公司模型和美术服务，需要提供项目参考图及风格版本。' + (configured ? '' : '当前有服务尚未配置。')
+      ? '使用公司服务时，请提供项目参考图和风格版本。' + (configured ? '' : '可在「服务连接 → 模型设置」配置各环节。')
       : '使用本地规则与程序化素材验证流程，样例自带参考风格。';
   }
   form.elements.briefFile.addEventListener('change', async () => {

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { connectEngine } from '../../capabilities/mcp/client/engine-bridge.mjs';
 import { engineEnvironment } from '../../capabilities/mcp/client/project-engine.mjs';
-import { requestSceneTool } from '../../capabilities/models/gateway.mjs';
+import { chatRoute, requestSceneTool } from '../../capabilities/models/gateway.mjs';
 import { problem } from '../../core/errors.mjs';
 import { sceneEditScope } from '../../core/tool-policy.mjs';
 import { imageUpload } from '../../storage/files.mjs';
@@ -154,12 +154,7 @@ async function editScene({
     throw problem(400, '地编模式或场景无效。');
   if (mode === 'feedback' && (typeof feedback !== 'string' || !feedback.trim() || feedback.length > 3000))
     throw problem(400, '请填写美术反馈（1–3000 字）。');
-  if (
-    mode !== 'adopt' &&
-    (!environment.STUDIO_MODEL_URL ||
-      !environment.STUDIO_MODEL_KEY ||
-      !(environment.STUDIO_SCENE_MODEL || environment.STUDIO_MODEL))
-  )
+  if (mode !== 'adopt' && !chatRoute(environment, 'scene').configured)
     throw problem(409, '地编 Agent 需要配置公司模型网关与地编模型。');
   const permissions = sceneEditScope(project.scene.objects, {
     mode,

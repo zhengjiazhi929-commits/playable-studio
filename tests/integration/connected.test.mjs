@@ -36,7 +36,7 @@ async function until(check, description) {
   }
   assert.fail('等待超时 ' + description);
 }
-function makeGateway({ repeatFailure, holdFirstSegment, ovenDescription }) {
+function makeGateway({ repeatFailure, holdFirstSegment, ovenDescription, sharedKey }) {
   const jobs = new Map(),
     submissions = [],
     chats = [],
@@ -49,7 +49,10 @@ function makeGateway({ repeatFailure, holdFirstSegment, ovenDescription }) {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     const input = JSON.parse(Buffer.concat(chunks).toString() || '{}');
-    const path = req.url;
+    // A single configured supplier exposes both chat and async media at the same base address.
+    if (req.url.startsWith('/shared/') && req.headers.authorization !== 'Bearer ' + sharedKey)
+      throw Error('共享服务未使用所选供应商的凭证');
+    const path = req.url.replace(/^\/shared\/chat\//, '/model/chat/').replace(/^\/shared\/jobs\b/, '/media/jobs');
     const reply = (data) => {
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify(data));
@@ -158,6 +161,7 @@ async function scenario(t, options) {
   const remote = makeGateway(options),
     url = await listen(remote.server);
   const env = {
+    STUDIO_MODEL_SETTINGS_KEY_FILE: join(directory, 'test-machine.key'),
     STUDIO_MODEL_URL: url + '/model',
     STUDIO_MODEL_KEY: 'mock-model',
     STUDIO_MODEL: 'mock-primary',
@@ -193,6 +197,7 @@ async function scenario(t, options) {
     return data;
   }
 
+  await options.configure?.(api, url);
   const status = await api('/api/status');
   assert.deepEqual(status.workers, { main: true, art: true, scene: true, gameplay: false });
   assert.equal(status.integrations.engine, false);
@@ -236,12 +241,64 @@ async function scenario(t, options) {
   const conceptJob = pending.tasks.find((t) => t.key === 'concept:oven').remote.id;
   await until(() => remote.polls.includes(conceptJob), '重启前至少查询一次同一任务');
 
+  await options.beforeRestart?.(api, remote);
   await studio.close();
   studio = null;
+  const pollsAtRestart = remote.polls.length;
   await open(); // The worker must recover remote identity from SQLite and issue GET.
   remote.release();
-  return { remote, studio, library, projectPath, api, state, conceptJob, originalAnchor };
+  return { remote, studio, library, projectPath, api, state, conceptJob, originalAnchor, pollsAtRestart };
 }
+
+test('all six stage selections reach the real HTTP clients, including a live rebind and restart', async t => {
+  const next = makeGateway({ sharedKey: 'new-supplier-key' });
+  const nextUrl = await listen(next.server);
+  t.after(() => new Promise(resolve => {
+    next.server.close(resolve);
+    next.server.closeAllConnections();
+  }));
+  let snapshot, binding;
+  const primary = 'bundled-provider', secondary = 'other-provider';
+  const { remote, state, conceptJob, pollsAtRestart } = await scenario(t, {
+    sharedKey: 'shared-supplier-key',
+    async configure(api, base) {
+      const initial = await api('/api/model-settings');
+      binding = Object.fromEntries(Object.keys(initial.stages).map(stage => [
+        stage, { providerId: primary, model: 'selected-' + stage },
+      ]));
+      snapshot = await api('/api/model-settings', 'PUT', {
+        revision: initial.revision,
+        providers: [
+          { id: primary, name: '主供应商', baseUrl: base + '/shared', apiKey: 'shared-supplier-key', concurrency: 2 },
+          { id: secondary, name: '分件供应商', baseUrl: nextUrl + '/shared', apiKey: 'new-supplier-key', concurrency: 2 },
+        ],
+        stages: binding,
+      });
+    },
+    async beforeRestart(api) {
+      await api('/api/model-settings', 'PUT', {
+        ...snapshot, stages: {
+          ...binding,
+          concept: { providerId: secondary, model: 'future-concept' },
+          segment: { providerId: secondary, model: 'new-segment' },
+        },
+      });
+    },
+  });
+  await state(p => p.spec.assets.find(a => a.id === 'oven')?.modelCandidate?.status === 'pending', '确保分件和图生 3D 实际完成');
+  const payload = chat => {
+    const data = chat.messages.at(-1).content;
+    return JSON.parse(Array.isArray(data) ? data[0].text : data);
+  };
+  assert.ok(remote.chats.some(c => c.model === 'selected-planning' && typeof payload(c).brief === 'string'));
+  assert.ok(remote.chats.some(c => c.model === 'selected-brief' && payload(c).asset && payload(c).styleVersion));
+  assert.ok(remote.chats.some(c => c.model === 'selected-scene' && Array.isArray(payload(c).assets)));
+  assert.equal(remote.submissions.find(j => j.stage === 'concept').request.model, 'selected-concept');
+  assert.ok(remote.polls.slice(pollsAtRestart).includes(conceptJob), '已提交任务重启后仍从原供应商读取');
+  assert.deepEqual(next.submissions.map(j => [j.stage, j.request.model]), [['segment', 'new-segment']]);
+  assert.deepEqual(remote.submissions.filter(j => j.stage === 'model').map(j => j.request.model), ['selected-model','selected-model']);
+  assert.deepEqual([...remote.unexpected, ...next.unexpected], []);
+});
 
 test('connected workflow resumes after restart, repairs a GLB and joins the saved layout', async (t) => {
   const { remote, studio, library, projectPath, api, state, conceptJob, originalAnchor } = await scenario(t, {

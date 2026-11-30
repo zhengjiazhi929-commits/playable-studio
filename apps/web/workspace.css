@@ -234,6 +234,23 @@ body {
 .connection-list dd {
   color: var(--muted);
 }
+.model-settings, .model-settings section { display: grid; gap: 12px; }
+.model-settings { gap: 22px; }
+.model-settings :is(h3,p) { margin: 0; }
+.model-settings .settings-heading { display: flex; align-items: center; justify-content: space-between; }
+.model-settings [data-providers] { display: grid; gap: 10px; }
+.model-provider { margin: 0; padding: 12px; border: 1px solid var(--line); border-radius: 6px; display: grid; gap: 8px 12px; grid-template-columns: repeat(2,minmax(0,1fr)); }
+.model-provider label { display: grid; gap: 4px; font-size: 13px; }
+.model-provider button { justify-self: start; }
+.model-stage { display: grid; grid-template-columns: minmax(98px,1fr) minmax(115px,1.1fr) minmax(120px,1.4fr); align-items: center; gap: 8px; }
+.model-stage .stage-title { font-size: 13px; font-weight: 600; }
+.model-settings :is(input,select) { width: 100%; min-width: 0; padding: 8px; border: 1px solid var(--line); border-radius: 5px; color: inherit; background: white; font: inherit; font-size: 13px; }
+.model-settings input:disabled { background: #f3f5f8; }
+@media (max-width: 620px) {
+  .model-stage { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .model-stage .stage-title { grid-column: 1/-1; }
+  .model-provider { grid-template-columns: 1fr; }
+}
 .mobile-tool {
   display: none;
   margin: 0;

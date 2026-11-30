@@ -6,6 +6,7 @@ import { specHTML, wireSpec, pendingSpecTab } from './pages/spec-workbench.js';
 import { chatHTML, chatModelState, wireChat } from './pages/conversation.js';
 import { modelHTML, wireModels } from './pages/models.js';
 import { sceneHTML, wireScene } from './pages/scene-workbench.js';
+import { modelStageLabels, openModelSettings } from './pages/model-settings.js';
 
 const main = $('#main-content'),
   frame = $('#studio-frame'),
@@ -54,19 +55,13 @@ function menuLink(href, key, text, active, extra = '') {
 async function refreshServices() {
   Object.assign(services, await api('/api/status'));
   contentUI?.updateEditorConnection?.();
+  $('#create input[name="mode"]:checked')?.dispatchEvent(new Event('change'));
 }
 function serviceInfo() {
   const providers = services.embeddingBackends;
   const separateProviders = providers && providers.local !== providers.connected;
-  const labels = { model: '模型网关', art: '美术服务', embedding: separateProviders ? '本地向量检索' : '向量检索' };
-  const rows = Object.entries(labels).map(([k, v]) => [
-    v,
-    k === 'embedding'
-      ? providers?.local || services.embeddingBackend || '本地'
-      : services.integrations?.[k]
-        ? '已配置'
-        : '未配置',
-  ]);
+  const rows = Object.entries(modelStageLabels).map(([key, label]) => [label, services.modelStages?.[key] ? '已配置' : '未配置']);
+  rows.push([separateProviders ? '本地向量检索' : '向量检索', providers?.local || services.embeddingBackend || '本地']);
   if (separateProviders) rows.push(['公司项目向量检索', providers.connected]);
   const engines = ['cocos', 'unity'];
   for (const engine of engines)
@@ -76,13 +71,14 @@ function serviceInfo() {
     ]);
   showDialog(
     '服务连接',
-    '<dl class="connection-list">' +
+    '<button type="button" class="outline" data-model-settings>模型设置</button><dl class="connection-list">' +
       rows.map(([k, v]) => `<div><dt>${k}</dt><dd>${html(v)}</dd></div>`).join('') +
       '</dl>' +
       (engines.some((engine) => editorConnection(services, engine).connected === false)
         ? '<p>打开带桥接插件的目标工程，等编辑器加载完成后再查看连接状态。</p>'
         : ''),
   );
+  $('[data-model-settings]').onclick = () => openModelSettings(refreshServices);
 }
 function navHTML(p, tab, page) {
   if (!p)
