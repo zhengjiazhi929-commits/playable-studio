@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { problem } from '../../../core/errors.mjs';
 import { snapshot, verifyApplied } from './scene-state.mjs';
+import { engineEnvironment } from './project-engine.mjs';
 
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 const MAX_SSE_EVENTS = 512;
@@ -108,6 +109,11 @@ export async function connectEngine(environment, requiredTools, optionalTools = 
   if (typeof init.protocolVersion !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(init.protocolVersion)) {
     throw problem(502, '引擎 MCP 未返回有效的协议版本。');
   }
+  const bridgeName = init.serverInfo?.name;
+  const reportedEngine = bridgeName === 'studio-scene-bridge' ? 'cocos'
+    : bridgeName === 'unity-studio-bridge' ? 'unity' : null;
+  if (reportedEngine && environment.STUDIO_EXPECTED_ENGINE && reportedEngine !== environment.STUDIO_EXPECTED_ENGINE)
+    throw problem(409, '当前连接的编辑器与项目选择的引擎不同，请检查桥接地址。');
   protocol = init.protocolVersion;
   await rpc('notifications/initialized', {}, true);
   const listed = await rpc('tools/list', {});
@@ -141,8 +147,8 @@ function modelFiles(objects, repo) {
   return models;
 }
 
-// Local scene controls change horizontal placement, yaw and approved model bindings.
-// Keep existing slots, anchors, camera, lights and unchanged model nodes in the editor.
+// Send only differences. The previous receipt must still match the open editor;
+// the editor owns other slot details such as anchor transforms.
 function localChanges(current, desired) {
   const byId = new Map(current.objects.map(o => [o.id, o]));
   const changes = [], appearances = [];
@@ -152,56 +158,72 @@ function localChanges(current, desired) {
     for (const axis of ['x', 'z']) {
       if (Math.fround(item[axis]) !== Math.fround(existing[axis])) move[axis] = item[axis];
     }
+    const y = item.engineTransform?.y ?? 0;
+    if (Math.fround(y) !== Math.fround(existing.engineTransform?.y ?? 0)) move.y = y;
     const angle = (item.rotation - existing.rotation) % 360;
     if (Math.min(Math.abs(angle), 360 - Math.abs(angle)) > 0.00001) move.rotation = item.rotation;
     if (Object.keys(move).length > 1) changes.push(move);
     if (item.modelUrl !== existing.modelUrl || item.assetVersion !== existing.assetVersion)
       appearances.push({ id: item.id, modelUrl: item.modelUrl, assetVersion: item.assetVersion });
   }
-  return { changes, appearances };
+  const patch = { changes };
+  for (const key of ['camera', 'light']) {
+    const actual = current[key], wanted = desired[key];
+    const changed = Object.keys(wanted).some(field => {
+      const values = [wanted[field]].flat(), observed = [actual[field]].flat();
+      return values.length !== observed.length || values.some((n, i) => Math.abs(n - observed[i]) > 0.0001);
+    });
+    if (changed) patch[key] = wanted;
+  }
+  return { patch, appearances };
 }
 
-async function syncEditableScene(call, project, repo) {
+async function syncEditableScene(call, project, repo, report) {
   const { scene, engineReceipt: previous } = project;
   const read = async () => snapshot(await call(READ_TOOL, { projectId: project.id }), project);
   let live = await read();
-  if (live.saved === false) throw problem(409, 'Cocos 中有未保存的修改，请先保存当前场景。');
+  if (live.saved === false) throw problem(409, '编辑器中有未保存的修改，请先保存当前场景。');
   if (previous && live.scenePath !== previous.scenePath)
-    throw problem(409, '请在 Cocos 中打开上次同步的场景。');
+    throw problem(409, '请在编辑器中打开上次同步的场景。');
   const requestId = createHash('sha256')
     .update(JSON.stringify(['local-sync', project.id, previous?.engineVersion ?? null, scene]))
     .digest('hex');
   // A lost HTTP reply can leave the exact edit already saved. Verify it before acknowledging it.
   if (live.lastRequestId !== requestId) {
     if (previous && (!live.scene || live.engineVersion !== previous.engineVersion))
-      throw problem(409, 'Cocos 场景与上次同步时的版本不一致，已保留编辑器中的内容。');
-    if (!previous && live.scene) throw problem(409, '当前 Cocos 场景已有项目节点，缺少对应的同步记录。');
+      throw problem(409, '引擎场景与上次同步时的版本不一致，已保留编辑器中的内容。');
+    if (!previous && live.scene) throw problem(409, '当前引擎场景已有项目节点，缺少对应的同步记录。');
     if (previous?.sceneVersion === scene.version) {
       verifyApplied(live.scene, scene);
       return previous;
     }
-    const { changes, appearances } = live.scene ? localChanges(live.scene, scene) : { changes: [], appearances: [] };
-    if (!live.scene || changes.length || appearances.length) {
+    const { patch, appearances } = live.scene ? localChanges(live.scene, scene) : { patch: { changes: [] }, appearances: [] };
+    if (!live.scene || patch.changes.length || patch.camera || patch.light || appearances.length) {
+      report('applying-sync', '正在把工作台场景同步到编辑器。', { scenePath: live.scenePath });
       const reply = await call(EDIT_TOOL, {
         projectId: project.id, scenePath: live.scenePath, expectedEngineVersion: live.engineVersion,
         sceneVersion: scene.version, requestId, initialize: live.scene ? null : scene,
-        patch: { changes }, appearances, models: modelFiles(live.scene ? appearances : scene.objects, repo),
+        patch, appearances, models: modelFiles(live.scene ? appearances : scene.objects, repo),
       });
+      report('verifying', '正在读回编辑器保存的版本。', { scenePath: live.scenePath });
       const saved = await read();
       if (saved.scenePath !== live.scenePath || saved.engineVersion !== reply.engineVersion ||
           reply.projectId !== project.id || reply.scenePath !== live.scenePath || saved.lastRequestId !== requestId)
-        throw problem(409, '写入后 Cocos 场景已变化，请检查当前场景。');
+        throw problem(409, '写入后引擎场景已变化，请检查当前场景。');
       live = saved;
     }
   }
-  if (!live.scene || live.saved === false) throw problem(409, 'Cocos 未保存本次场景。');
+  if (!live.scene || live.saved === false) throw problem(409, '引擎未保存本次场景。');
   verifyApplied(live.scene, scene);
   return { engineVersion: live.engineVersion, sceneVersion: scene.version, scenePath: live.scenePath };
 }
 
-export async function syncToEngine({environment, project, repo}) {
-  const call = await connectEngine(environment, [APPLY_TOOL], [READ_TOOL, EDIT_TOOL]);
-  if (call.supports(READ_TOOL) && call.supports(EDIT_TOOL)) return syncEditableScene(call, project, repo);
+export async function syncToEngine({environment, project, repo, report = () => {}}) {
+  report('connecting', '正在连接项目的引擎桥。');
+  const call = await connectEngine(engineEnvironment(environment, project), [APPLY_TOOL], [READ_TOOL, EDIT_TOOL]);
+  report('connected', '已连接目标编辑器。');
+  if (call.supports(READ_TOOL) && call.supports(EDIT_TOOL)) return syncEditableScene(call, project, repo, report);
+  report('applying-sync', '正在把工作台场景同步到编辑器。');
   const witness = await call(APPLY_TOOL, {
     projectId: project.id, sceneVersion: project.scene.version, expectedEngineVersion: project.engineReceipt?.engineVersion ?? null,
     ...(project.engineReceipt && { scenePath: project.engineReceipt.scenePath }),

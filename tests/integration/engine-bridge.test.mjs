@@ -25,7 +25,7 @@ async function mockAdapter(t, options = {}) {
     if (msg.method === 'notifications/initialized') {res.writeHead(202).end();return;}
     let result;
     if (msg.method === 'initialize') {
-      result = { protocolVersion:'2025-06-18', capabilities:{tools:{}}, serverInfo:{name:'mock',version:'1'} };
+      result = { protocolVersion:'2025-06-18', capabilities:{tools:{}}, serverInfo:{name:state.bridgeName || 'mock',version:'1'} };
       res.setHeader('mcp-session-id','session-A');
     } else if (msg.method === 'tools/list') {
       result = { tools: state.tools.map(name => ({name, inputSchema:{type:'object'}})) };
@@ -70,6 +70,18 @@ async function mockAdapter(t, options = {}) {
   });
   return state;
 }
+
+test('a Unity project uses its own endpoint and refuses a Cocos bridge before writing', async t => {
+  const cocos = await mockAdapter(t, { bridgeName:'studio-scene-bridge' });
+  const wrongUnityEndpoint = await mockAdapter(t, { bridgeName:'studio-scene-bridge' });
+  const project = { id:'engine-selection', engine:'unity' };
+  await assert.rejects(syncToEngine({
+    environment:{ STUDIO_ENGINE_MCP_URL:cocos.url, STUDIO_UNITY_MCP_URL:wrongUnityEndpoint.url },
+    project, repo:{},
+  }), { status:409 });
+  assert.equal(cocos.calls.length, 0);
+  assert.deepEqual(wrongUnityEndpoint.calls.map(call => call.method), ['initialize']);
+});
 
 test('only explicit engine-sync connects, negotiates MCP and saves a matching receipt', async t => {
   const mock = await mockAdapter(t);

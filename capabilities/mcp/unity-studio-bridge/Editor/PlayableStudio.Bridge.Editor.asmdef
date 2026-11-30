@@ -1,0 +1,7 @@
+{
+  "name": "PlayableStudio.Bridge.Editor",
+  "references": ["PlayableStudio.Bindings"],
+  "includePlatforms": ["Editor"],
+  "overrideReferences": true,
+  "precompiledReferences": ["Newtonsoft.Json.dll"]
+}

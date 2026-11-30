@@ -4,6 +4,7 @@ export const roles = {
   parse: 'main',
   match: 'main',
   layout: 'scene',
+  feedback: 'scene',
   brief: 'art',
   concept: 'art',
   segment: 'art',

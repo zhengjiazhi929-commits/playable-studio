@@ -9,6 +9,10 @@ import { migrateLegacyModelReviews } from '../review/model-review.mjs';
 import { expand, runPlanningTask, resolveMatch } from '../workflows/production.mjs';
 import { reviewModel, replaceFailedAsset } from '../workflows/model-production.mjs';
 import { takeOverModel } from '../workflows/model-takeover.mjs';
+import { engineEnvironment, selectProjectEngine } from '../capabilities/mcp/client/project-engine.mjs';
+import { recordSceneProgress } from '../agents/level-design/progress.mjs';
+import { controlScene } from '../workflows/scene-control-handover.mjs';
+import { finishPause, initialNotes } from '../workflows/scene-control.mjs';
 import { SceneProduction } from '../workflows/scene-production.mjs';
 import { assetRow, done, getTask, pausedForTask, canClaimTask, ownsClaim, recompute, task } from './task-state.mjs';
 import { taskContext } from './context.mjs';
@@ -41,10 +45,10 @@ export class Harness {
       model: Boolean(env.STUDIO_MODEL_URL && env.STUDIO_MODEL_KEY && env.STUDIO_MODEL),
       embedding: Boolean(this.search.remote || process.platform === 'darwin'),
       art: Boolean(this.provider),
-      engine: Boolean(env.STUDIO_ENGINE_MCP_URL),
+      engine: Boolean(env.STUDIO_ENGINE_MCP_URL || env.STUDIO_COCOS_MCP_URL || env.STUDIO_UNITY_MCP_URL),
     };
     this.modelAgent = new ModelProductionAgent(repository, env, this.provider, this.pollMs);
-    this.sceneProduction = new SceneProduction(repository, env, this.integration, () => this.kick());
+    this.sceneProduction = new SceneProduction(repository, env, () => this.kick());
   }
 
   seed() {
@@ -57,6 +61,10 @@ export class Harness {
       throw problem(400, '请填写项目名称（1–100 字）和制作需求（1–24000 字）。');
     const mode = input.mode ?? 'local';
     if (!['local', 'connected'].includes(mode)) throw problem(400, '未知运行模式。');
+    const engine = selectProjectEngine(input.engine);
+    const engineManaged = mode === 'connected' && Boolean(engineEnvironment(this.env, { engine }).STUDIO_ENGINE_MCP_URL);
+    if (mode === 'connected' && input.engine !== undefined && !engineManaged)
+      throw problem(409, '所选引擎尚未配置 MCP 地址。');
     let references = [];
     if (input.reference) {
       const f = imageUpload(input.reference);
@@ -82,7 +90,9 @@ export class Harness {
       brief,
       mode,
       references,
-      engineManaged: mode === 'connected' && this.integration.engine,
+      engine, engineManaged,
+      sceneControl: { state: 'running', paused: false, revision: 0 },
+      sceneFeedback: [],
       styleVersion,
       styleRules: styleSkill + '\n' + String(input.styleRules || '').slice(0, 3000),
       status: 'draft',
@@ -105,8 +115,9 @@ export class Harness {
         throw problem(422, '公司模式需要上传公司参考图并填写风格包版本。');
       if (p.mode === 'connected' && !this.integration.model)
         throw problem(409, '公司模型网关未就绪。可先运行本地样例。');
-      p.tasks = [task('parse')];
+      p.tasks = [task('parse'), ...p.tasks.filter(t => t.op === 'feedback')];
       p.status = 'running';
+      recordSceneProgress(p, 'waiting-spec', '地编正在等待规划产出场景要求。');
       log(p, 'run', '制作规划 Agent 开始处理需求。');
     });
     this.kick();
@@ -127,6 +138,7 @@ export class Harness {
             t.status = 'queued';
             if (!pausedForTask(p, t)) log(p, 'resume', '已恢复中断的任务，沿用原请求标识。', t.key);
           }
+        finishPause(p);
         recompute(p);
       });
     this.kick();
@@ -168,13 +180,7 @@ export class Harness {
           if (this.active.size >= 4) break;
           const k = s.id + '/' + t.key;
           if (this.active.has(k) || !canClaimTask(p, t)) continue;
-          // Only one asset may write to a project's editor at a time. Model jobs remain independent.
-          if (
-            t.op === 'place' &&
-            this.usesEditor(p) &&
-            [...this.active.keys()].some((key) => key.startsWith(s.id + '/place:'))
-          )
-            continue;
+          if (t.role === 'scene' && this.sceneProduction.editorBusy.has(s.id)) continue;
           if ((t.nextAt || 0) > Date.now()) {
             next = Math.min(next, t.nextAt - Date.now());
             continue;
@@ -231,12 +237,28 @@ export class Harness {
       const update = await this.action(snapshot, t, change, signal);
       if (update) change((p, current) => {
         update(p, current);
+        if (current.op === 'parse' && done(current)) {
+          const notes = (p.sceneFeedback || []).filter(row => row.target === 'initial');
+          if (notes.length) p.spec.sceneNotes = initialNotes(p, notes);
+          recordSceneProgress(p, 'layout-queued', '场景要求已就绪，正在等待地编搭建占位场景。', { taskKey: 'layout' });
+        }
+        if (current.role === 'scene' && !this.sceneProduction.editorBusy.has(p.id)) finishPause(p);
         recompute(p);
       });
     } catch (error) {
       change((p, current) => {
         current.error = String(error.message || error).slice(0, 650);
         current.status = [403, 409, 422, 503].includes(error.status) ? 'blocked' : 'failed';
+        if (current.role === 'scene') {
+          if (current.op === 'feedback') {
+            const row = p.sceneFeedback.find(row => row.id === current.feedbackId);
+            row.status = 'failed';
+            row.error = current.error;
+          }
+          if (p.sceneProgress?.stage !== 'failed' || p.sceneProgress?.taskKey !== key)
+            recordSceneProgress(p, 'failed', current.error, { taskKey: key, failedStage: current.op });
+          if (!this.sceneProduction.editorBusy.has(p.id)) finishPause(p);
+        }
         log(p, 'error', current.error, key);
         recompute(p);
       });
@@ -249,7 +271,7 @@ export class Harness {
       case 'art':
         return this.modelAgent.execute(p, t, change, signal);
       case 'scene':
-        return this.sceneProduction.execute(p, t);
+        return this.sceneProduction.execute(p, t, change);
       default:
         throw problem(403, '未注册的角色。');
     }
@@ -295,6 +317,11 @@ export class Harness {
         t.repairs++;
         t.terminalFailure = false;
       }
+      if (t.op === 'feedback') {
+        const row = p.sceneFeedback.find(row => row.id === t.feedbackId);
+        row.status = 'queued';
+        delete row.error;
+      }
       t.status = 'queued';
       t.error = null;
       t.nextAt = 0;
@@ -336,6 +363,14 @@ export class Harness {
 
   withEditor(id, work) {
     return this.sceneProduction.withEditor(id, work);
+  }
+
+  controlScene(id, input) {
+    return controlScene(this.sceneProduction, id, input);
+  }
+
+  submitSceneFeedback(id, input) {
+    return this.sceneProduction.submitFeedback(id, input);
   }
 
   editEngine(id, input) {

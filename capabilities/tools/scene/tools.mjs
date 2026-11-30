@@ -1,5 +1,5 @@
 import { sceneItemsFor } from '../../../agents/planning/parse-spec.mjs';
-import { createCocosPackage } from './export.mjs';
+import { createScenePackage } from './export.mjs';
 
 const MAX_OBJECTS = 96;
 const MAX_POSITION = 100;
@@ -165,9 +165,9 @@ export function patchScene(scene, expectedVersion, changes) {
   return { ...scene, version: scene.version + 1, objects };
 }
 
-export async function exportScene({ scene, title, loadModel }) {
+export async function exportScene({ scene, title, loadModel, engine = 'cocos' }) {
   if (!scene?.objects?.length || scene.objects.length > MAX_OBJECTS) throw problem('尚无可导出的场景。');
-  return createCocosPackage(scene, String(title || '美术场景'), loadModel);
+  return createScenePackage(scene, String(title || '美术场景'), loadModel, engine);
 }
 
 const floorProps = new Set(['counter','shelf','oven','fridge','table','chair','cabinet','sofa','柜台','货架','烤箱','冰箱','餐桌','椅子']);

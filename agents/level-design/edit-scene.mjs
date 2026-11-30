@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { connectEngine } from '../../capabilities/mcp/client/engine-bridge.mjs';
+import { engineEnvironment } from '../../capabilities/mcp/client/project-engine.mjs';
 import { requestSceneTool } from '../../capabilities/models/gateway.mjs';
 import { problem } from '../../core/errors.mjs';
 import { sceneEditScope } from '../../core/tool-policy.mjs';
@@ -7,6 +8,7 @@ import { imageUpload } from '../../storage/files.mjs';
 import { sceneItemsFor } from '../planning/parse-spec.mjs';
 import { snapshot, validCamera, validLight, verifyApplied } from '../../capabilities/mcp/client/scene-state.mjs';
 import { layoutConflicts } from '../../capabilities/tools/scene/tools.mjs';
+import { observeSceneWork } from './progress.mjs';
 
 const READ = 'art_read_scene',
   EDIT = 'art_edit_scene',
@@ -51,7 +53,7 @@ const editTool = {
   },
 };
 
-function checkPatch(before, patch, permissions, spec) {
+export function checkPatch(before, patch, permissions, spec) {
   const reject = (msg) => {
     throw problem(422, msg, 'SCENE_EDIT_REJECTED');
   };
@@ -117,7 +119,7 @@ async function beforeMutation(fn) {
 }
 
 export async function verifyEngineRevision({ environment, project, engineVersion }) {
-  const call = await connectEngine(environment, [READ]);
+  const call = await connectEngine(engineEnvironment(environment, project), [READ]);
   const live = snapshot(await call(READ, { projectId: project.id }), project);
   if (
     !live.scene ||
@@ -129,7 +131,11 @@ export async function verifyEngineRevision({ environment, project, engineVersion
   return live.engineVersion;
 }
 
-export async function runSceneAgent({
+export function runSceneAgent(options) {
+  return observeSceneWork(options.onProgress, report => editScene(options, report));
+}
+
+async function editScene({
   environment,
   project,
   repo,
@@ -140,8 +146,10 @@ export async function runSceneAgent({
   allowCamera = false,
   allowLight = false,
   requestId,
+  taskKey,
   assertCurrent,
-}) {
+  acceptPreviousBinding,
+}, report) {
   if (!['build', 'feedback', 'adopt'].includes(mode) || !project.scene)
     throw problem(400, '地编模式或场景无效。');
   if (mode === 'feedback' && (typeof feedback !== 'string' || !feedback.trim() || feedback.length > 3000))
@@ -175,19 +183,24 @@ export async function runSceneAgent({
       ]),
     )
     .digest('hex');
-  const call = await connectEngine(environment, mode === 'adopt' ? [READ, CAPTURE] : [READ, EDIT, CAPTURE]);
+  const engine = project.engine === 'unity' ? 'Unity' : 'Cocos';
+  report('connecting', '正在连接 ' + engine + ' 并检查地编工具。');
+  const call = await connectEngine(engineEnvironment(environment, project), mode === 'adopt' ? [READ, CAPTURE] : [READ, EDIT, CAPTURE]);
   const read = async () => snapshot(await call(READ, { projectId: project.id }), project);
+  report('connected', '已连接 ' + engine + '，正在读取编辑器中的场景。');
   let live = await read();
+  const revision = () => ({ scenePath: live.scenePath, engineVersion: live.engineVersion });
   if (live.saved === false) throw problem(409, '当前编辑器有未保存的修改，请先在引擎中保存。');
   if (project.engineReceipt?.scenePath && live.scenePath !== project.engineReceipt.scenePath)
     throw problem(409, '当前打开的引擎场景与该项目上次保存的位置不符。');
   if (!live.scene && (mode !== 'build' || project.engineReceipt))
-    throw problem(409, '当前场景中没有已绑定的项目实例。');
+    throw problem(409, '当前场景中没有已绑定的项目实例。', 'SCENE_NOT_INITIALIZED');
   if (live.scene && mode !== 'build') {
     for (const item of live.scene.objects) {
       const expected = project.scene.objects.find((o) => o.id === item.id);
-      if (item.modelUrl !== expected.modelUrl || item.assetVersion !== expected.assetVersion)
-        throw problem(409, '引擎中的模型绑定与工作台不一致，请同步已核准的模型后重试。');
+      if ((item.modelUrl !== expected.modelUrl || item.assetVersion !== expected.assetVersion) &&
+          !(mode === 'adopt' && acceptPreviousBinding?.(item, expected)))
+        throw problem(409, '引擎中的模型绑定与工作台不一致，请同步已核准的模型后重试。', 'SCENE_BINDING_MISMATCH');
     }
   }
   const localVersion = project.scene.version + 1;
@@ -196,6 +209,7 @@ export async function runSceneAgent({
     let patch = { changes: [] };
     const shouldPlan = mode === 'feedback' || !live.scene;
     if (shouldPlan) {
+      if (live.scene) report('reading-camera', '正在截取调整前的目标镜头，供地编查看。', revision());
       const frame = live.scene ? await screenshot(call, project, live) : null;
       const payload = {
         mode,
@@ -229,6 +243,8 @@ export async function runSceneAgent({
         },
       ];
       for (let attempt = 0; attempt < 2; attempt++) {
+        report('planning', attempt ? '地编正在根据坐标检查结果修正方案。' :
+          mode === 'feedback' ? '地编正在结合现场截图和反馈安排修改。' : '地编正在规划灰盒物件的位置和镜头。', revision());
         patch = await requestSceneTool(environment, messages, editTool);
         try {
           checkPatch(current, patch, permissions, project.spec);
@@ -262,8 +278,11 @@ export async function runSceneAgent({
         models[o.modelUrl] = repo.file(o.modelUrl).bytes.toString('base64');
     await beforeMutation(assertCurrent);
     repo.change(project.id, (p) => {
-      p.pendingSceneEdit = { requestKey, expected };
+      p.pendingSceneEdit = { requestKey, expected, ...(taskKey && { taskKey }) };
     });
+    if (!live.scene) report('applying-layout', '正在 ' + engine + ' 中摆放灰盒物件并设置镜头。', revision());
+    else if (appearances.length) report('applying-model', '正在 ' + engine + ' 中绑定已确认的模型。', revision());
+    else report('applying-edit', '正在向 ' + engine + ' 提交场景修改并保存。', revision());
     const reply = await call(EDIT, {
       projectId: project.id,
       scenePath: live.scenePath,
@@ -274,6 +293,7 @@ export async function runSceneAgent({
       appearances,
       models,
     });
+    report('verifying', '引擎已响应保存请求，正在读回场景核对版本和物件。', { scenePath: live.scenePath });
     live = await read();
     if (
       !live.scene ||
@@ -284,17 +304,21 @@ export async function runSceneAgent({
       reply.projectId !== project.id
     )
       throw problem(409, '引擎写入后现场版本已经变化，请重新读取。');
+  } else if (mode !== 'adopt') {
+    report('verifying', '已读到上次提交的修改，正在核对现场。', revision());
   }
   if (mode !== 'adopt') {
     const intent = repo.get(project.id).pendingSceneEdit;
     if (intent?.requestKey !== requestKey) throw problem(409, '缺少本次修改的记录，请重新读取现场。');
     verifyApplied(live.scene, intent.expected);
   }
+  report('capturing', '正在截取并核对 ' + engine + ' 当前版本的目标镜头。', revision());
   const image = await screenshot(call, project, live);
   await beforeMutation(assertCurrent);
   const scene = { ...live.scene, version: localVersion };
   return {
     scene,
+    lastRequestId: live.lastRequestId,
     receipt: { sceneVersion: localVersion, engineVersion: live.engineVersion, scenePath: live.scenePath },
     witness: {
       version: localVersion,

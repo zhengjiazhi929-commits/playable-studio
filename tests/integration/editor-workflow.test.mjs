@@ -8,7 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { makeModel, makeReference } from '../../capabilities/tools/model-production/tools.mjs';
 import { createStudio } from '../../apps/api/server.mjs';
 
-test('公司模式 HTTP 全程：搭占位、挂正式模型、按反馈改、拦截旧镜头、手调一次采用', async (t) => {
+for (const engine of ['cocos', 'unity']) test(engine + ' HTTP 全程：占位、途中反馈、人工接手、继续制作及最终验收', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'editor-workflow-'));
   const image = { dataUrl: 'data:image/png;base64,' + makeReference().bytes.toString('base64') };
   const asset = { id: 'counter', name: '柜台', kind: 'counter', instances: 2, parts: ['body'] };
@@ -19,6 +19,9 @@ test('公司模式 HTTP 全程：搭占位、挂正式模型、按反馈改、�
     imported = 0,
     planned = 0;
   const observed = [];
+  const layoutInEngine = Promise.withResolvers();
+  const releaseLayout = Promise.withResolvers();
+  let initialNotes;
   const gateway = createServer(async (req, res) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
@@ -31,7 +34,11 @@ test('公司模式 HTTP 全程：搭占位、挂正式模型、按反馈改、�
       return send({ data: body.input.map((_, index) => ({ index, embedding: [1, 0] })) });
     if (req.url === '/chat/completions') {
       if (body.tools) {
-        const patch = planned++ === 0 ? { changes: [] } : { changes: [{ id: 'counter--1', x: 7 }] };
+        const content = body.messages.find(m => m.role === 'user').content;
+        const input = JSON.parse(Array.isArray(content) ? content[0].text : content);
+        if (planned === 0) initialNotes = input.sceneNotes;
+        const patch = planned++ === 0 ? { changes: [] }
+          : { changes: [{ id: 'counter--1', x: input.feedback === '把第一张柜台再往右摆' ? 6 : 7 }] };
         return send({
           choices: [
             {
@@ -60,7 +67,10 @@ test('公司模式 HTTP 全程：搭占位、挂正式模型、按反馈改、�
       return send({ choices: [{ message: { content: JSON.stringify(answer) } }] });
     }
     const result = (value) => send({ jsonrpc: '2.0', id: body.id, result: value });
-    if (body.method === 'initialize') return result({ protocolVersion: '2025-03-26' });
+    if (body.method === 'initialize') return result({
+      protocolVersion: '2025-03-26',
+      serverInfo: { name: engine === 'unity' ? 'unity-studio-bridge' : 'studio-scene-bridge' },
+    });
     if (body.method === 'notifications/initialized') {
       res.writeHead(202).end();
       return;
@@ -72,11 +82,15 @@ test('公司模式 HTTP 全程：搭占位、挂正式模型、按反馈改、�
     const state = () => ({
       projectId: args.projectId,
       engineVersion: String(revision),
-      scenePath: 'kitchen.scene',
+      scenePath: engine === 'unity' ? 'Assets/kitchen.unity' : 'assets/kitchen.scene',
       scene,
       lastRequestId,
     });
     if (name === 'art_edit_scene') {
+      if (args.initialize) {
+        layoutInEngine.resolve();
+        await releaseLayout.promise;
+      }
       assert.equal(args.expectedEngineVersion, String(revision));
       if (args.initialize) scene = structuredClone(args.initialize);
       for (const change of args.patch.changes || [])
@@ -107,7 +121,7 @@ test('公司模式 HTTP 全程：搭占位、挂正式模型、按反馈改、�
       STUDIO_MODEL_KEY: 'test',
       STUDIO_MODEL: 'planner',
       STUDIO_SCENE_MODEL: 'scene-test',
-      STUDIO_ENGINE_MCP_URL: remote + '/mcp',
+      ...(engine === 'unity' ? { STUDIO_UNITY_MCP_URL: remote + '/mcp' } : { STUDIO_ENGINE_MCP_URL: remote + '/mcp' }),
       STUDIO_ART_URL: remote + '/media',
       STUDIO_ART_KEY: 'test',
       STUDIO_EMBEDDING_MODEL: 'embed-test',
@@ -116,6 +130,7 @@ test('公司模式 HTTP 全程：搭占位、挂正式模型、按反馈改、�
   await new Promise((r) => app.server.listen(0, '127.0.0.1', r));
   const url = 'http://127.0.0.1:' + app.server.address().port;
   t.after(async () => {
+    releaseLayout.resolve();
     await app.close();
     await new Promise((r) => gateway.close(r));
     await rm(dir, { recursive: true, force: true });
@@ -158,6 +173,7 @@ test('公司模式 HTTP 全程：搭占位、挂正式模型、按反馈改、�
     '/api/projects',
     {
       title: '厨房',
+      engine,
       brief: '两张柜台，一张蓝色餐桌',
       mode: 'connected',
       styleVersion: 'kitchen-v1',
@@ -166,7 +182,38 @@ test('公司模式 HTTP 全程：搭占位、挂正式模型、按反馈改、�
     201,
   );
   const path = '/api/projects/' + project.id;
-  let p = await api(path + '/start', {});
+  const until = async (predicate, description) => {
+    let last;
+    for (let i = 0; i < 400; i++) {
+      last = await api(path);
+      if (predicate(last)) return last;
+      await delay(15);
+    }
+    assert.fail(description + ': ' + JSON.stringify({ tasks:last.tasks, progress:last.sceneProgress, feedback:last.sceneFeedback }));
+  };
+  await api(path + '/scene-feedback', { feedback: '镜头保留餐桌前方空间', requestId: 'initial-note' });
+  await api(path + '/start', {});
+  await until(p => p.sceneProgress?.stage === 'applying-layout', '工作台应报告正在写入占位场景');
+  await layoutInEngine.promise;
+  let p = await api(path + '/scene-control', { action: 'pause', requestId: 'stop-1' });
+  assert.equal(p.sceneControl.state, 'pausing');
+  assert.ok(initialNotes.includes('镜头保留餐桌前方空间'));
+  const feedback = { feedback: '把第一张柜台再往右摆', requestId: 'move-1', editableIds: ['counter--1'] };
+  await api(path + '/scene-feedback', feedback);
+  p = await api(path + '/scene-feedback', feedback);
+  assert.equal(p.sceneFeedback.filter(x => x.id === 'move-1').length, 1);
+  await api(path + '/scene-control', { action: 'resume' }, 409);
+  releaseLayout.resolve();
+  p = await until(p => p.sceneControl.state === 'paused' && p.scene, '当前批次结束后应可接手');
+  assert.equal(p.grayboxWitness.source, 'engine');
+  const firstPreview = p.grayboxWitness;
+  assert.equal(scene.objects.filter(o => o.modelUrl).length, 0);
+  assert.equal(p.sceneFeedback.find(x => x.id === 'move-1').status, 'queued');
+  // An artist moves a different slot in the editor while the agent is paused.
+  const manualZ = scene.objects[1].z - 1;
+  scene.objects[1].z = manualZ;
+  revision++;
+  await api(path + '/scene-control', { action: 'resume', version: p.scene.version, requestId: 'resume-1' });
   let sawPartial = false;
   for (let n = 0; n < 400 && p.status !== 'review'; n++) {
     await delay(15);
@@ -187,7 +234,11 @@ test('公司模式 HTTP 全程：搭占位、挂正式模型、按反馈改、�
   assert.ok(sawPartial, '已确认的柜台须在餐桌等待时绑定到实际引擎');
   assert.equal(p.status, 'review');
   assert.equal(imported, 3);
-  assert.equal(planned, 1);
+  assert.equal(planned, 2);
+  assert.equal(p.sceneFeedback.find(x => x.id === 'move-1').status, 'applied');
+  assert.equal(scene.objects[0].x, 6);
+  assert.equal(scene.objects[1].z, manualZ);
+  assert.deepEqual(p.grayboxWitness, firstPreview);
   assert.equal(p.witness.source, 'engine');
   assert.ok(observed.includes('art_capture_camera'));
   const first = p.scene.version;
@@ -214,7 +265,7 @@ test('公司模式 HTTP 全程：搭占位、挂正式模型、按反馈改、�
   p = await api(path + '/scene-agent', { mode: 'adopt', version: second });
   assert.equal(p.status, 'complete');
   assert.equal(p.scene.objects[0].x, 8);
-  assert.equal(planned, 2);
+  assert.equal(planned, 3);
   const history = (await api(path + '/approvals')).approvals;
   assert.deepEqual(
     history.map((v) => v.sceneVersion),

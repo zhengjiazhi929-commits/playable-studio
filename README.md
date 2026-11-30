@@ -13,7 +13,7 @@ npm start
 
 打开 [本地游戏制作平台](http://127.0.0.1:4388)。可粘贴需求，或导入 .docx、.txt、.md。Word 导入读取正文和表格里的文字。首页点「填入示例需求」，创建项目，然后开始制作。示例需求会复用本地柜台，新做一台有独立炉门的烤箱。若同一工作台已经制作过烤箱，下一次可以直接复用。
 
-本轮新增的逐模型审核、地编反馈与验收历史通过下方 HTTP 接口操作。示例烤箱通过结构检查后会停在「美术确认模型外观」。美术查看候选 GLB，确认后，地编才绑定正式烤箱。场景进入待验收后，可在「场景与验收」预览。本地项目支持浏览器抓图或上传，连接引擎的项目采用引擎返回的目标镜头截图。每次确认将该版截图与场景快照一并存档。待验收或已确认的场景可导出为 ZIP，包含整场景 GLB、独立模型与可编辑的 Cocos Creator 工程。
+本轮新增的逐模型审核、地编反馈与验收历史通过下方 HTTP 接口操作。示例烤箱通过结构检查后会停在「美术确认模型外观」。美术查看候选 GLB，确认后，地编才绑定正式烤箱。场景进入待验收后，可在「场景与验收」预览。本地项目支持浏览器抓图或上传，连接引擎的项目采用引擎返回的目标镜头截图。每次确认将该版截图与场景快照一并存档。待验收或已确认的场景可导出为 ZIP，包含整场景 GLB 和独立模型。Cocos 的导出包还包含可编辑工程，Unity 的原生场景保存在当前 Unity 工程。
 
 本地模式用规则解析中文，生成可查看、可导入的程序化道具以验证流程。公司美术效果要用真实参考图和真实生成服务验收。对词表以外的物品，本地模式可以在需求末尾写一行「资产：甜点盘、吐司篮」。这类物件使用通用占位造型。
 
@@ -24,7 +24,7 @@ npm start
 | [apps/api](./apps/api/) · [apps/web](./apps/web/) | 后端入口及项目、资产接口；工作台页面和三维预览。 |
 | [agents](./agents/) | 制作规划、模型制作和地编的决策与执行。玩法开发角色预留。 |
 | [workflows](./workflows/) · [core](./core/) | 项目、单模型和场景的生产顺序；调度、任务状态、角色上下文、工具约束和事件。 |
-| [capabilities](./capabilities/) | 文档、媒体与场景工具，公司风格 Skill，模型网关与 Cocos MCP 客户端及编辑器扩展。 |
+| [capabilities](./capabilities/) | 文档、媒体与场景工具，公司风格 Skill、模型网关、引擎 MCP 客户端及 Cocos / Unity 编辑器扩展。 |
 | [assets](./assets/) | 上传模型、版本目录、Embedding 及候选检索。规划 Agent 决定复用版本，地编按版本把模型装入实例。 |
 | [review](./review/) | 单模型的美术意见与返修，场景实例核对、截图与验收留档。 |
 | [storage](./storage/) | SQLite 保存项目和资产卡等记录；模型文件和图片按内容哈希保存在本机。 |
@@ -61,6 +61,8 @@ npm start
 | `STUDIO_EMBEDDING_MODEL` | 通过同一根路径下的 `POST embeddings` 生成查询和资产卡片向量。 |
 | `STUDIO_ART_URL`、`STUDIO_ART_KEY` | 公司媒体适配器。支持概念图、组件拆分和图生 3D 三种任务，使用下述协议。 |
 | `STUDIO_ENGINE_MCP_URL`、`STUDIO_ENGINE_MCP_KEY` | 可选的编辑器 HTTP MCP 地址和令牌。公司模式配置桥后，制作任务会自动连接已运行的桥，先搭占位场景，正式模型就绪后绑定。 |
+| `STUDIO_COCOS_MCP_URL`、`STUDIO_UNITY_MCP_URL` | 分别指向目标编辑器。在创建项目的 HTTP 请求中传 `engine: "cocos"` 或 `"unity"`，项目会保存选择。已有项目默认使用 Cocos，继续兼容原来的 `STUDIO_ENGINE_MCP_URL`。公司模式显式选择的引擎须有对应地址。本地模式仍通过 `POST /engine-sync` 显式同步。 |
+| `STUDIO_COCOS_MCP_KEY`、`STUDIO_UNITY_MCP_KEY` | 可选的各引擎令牌。未单独设置时沿用通用令牌。 |
 
 公司模式新建项目时需选参考图、填写风格版本，可以贴公司规范。示例图仅作演示。上游厂商协议有差异，具体厂商接入需在公司侧适配。测试包含模拟网关；真实公司凭证和原生编辑器联调仍需在目标环境完成。
 
@@ -82,6 +84,19 @@ npm start
 | 采用引擎中手调的现场 | `POST /scene-agent`，提交 `version` 和 `mode: "adopt"`。读取编辑器现场、核对模型、抓取当前目标镜头并归档，一次完成。 |
 | 确认当前场景 | `POST /approve`，提交场景 `version` 与实际查看的 `witnessUrl`。本地可同时传 `image: {dataUrl: "..."}`，或先用 `POST /witness` 存图。同版本替换待审截图须携带旧图的 `expectedWitnessUrl`。引擎项目验收前会再次核对现场版本。 |
 | 查看历史 | `GET /approvals` 返回各次通过的版本、当时的场景快照与截图地址。旧项目升级时仅归档仍然保存的验收证据。 |
+
+### 在地编进行中查看、反馈与手调
+
+以下操作都在同一项目中进行。地编暂停期间，其他模型可以继续制作、审核。引擎中的改动按批提交。美术可以打开当前工程的目标场景，在编辑器中看每批结果。
+
+| 操作 | 后端行为 |
+| --- | --- |
+| 查看进度和第一张图 | `GET /api/projects/{项目ID}` 返回 `sceneProgress.stage`、`label` 和时间；引擎已读回时可获得场景路径。首次布局完成后读取 `grayboxWitness.url`。该图片始终对应首版；`source: "engine"` 表示引擎主镜头，`"local-layout"` 表示离线灰盒示意。后续引擎帧在 `witness` 中。 |
+| 给进行中的场景提意见 | `POST /scene-feedback` 提交 `feedback` 和一个可选的 `requestId`。首版布局尚未开始时，意见写入场景要求。首版可见后，请带上 `version` 和目标实例 `editableIds`，调整镜头或灯光时传 `allowCamera` 或 `allowLight`。反馈记录在 `sceneFeedback` 中。接口先返回已记录的意见。引擎空闲后按最新现场执行，可从该意见的 `resultVersion` 读取完成后的场景版本。 |
+| 暂停并接手 | `POST /scene-control` 传 `{"action":"pause"}`。读取 `sceneControl.state`。值为 `pausing` 时，先让已经发出的批次结束；变为 `paused` 后，美术可以直接在编辑器调整并保存场景。刷新或重启工作台都会保留暂停状态。 |
+| 交回 Agent | `POST /scene-control` 传 `{"action":"resume"}`。已连接的工程会读回美术保存的位置、镜头和灯光，接着处理剩余任务。最终场景的验收仍走 `/approve` 或原有的 `/scene-agent` 验收操作。 |
+
+接管请求可携带 `expectedRevision`（取自 `sceneControl.revision`）以及 `requestId`。网络重试请复用同一个请求标识。场景版本冲突时重新读取项目。离线模式可以执行「把烤箱往右挪一点」这类明确的单物件平移。复杂意见标为 `manual`，可以用 `PATCH /scene` 提交 `version`、`feedbackId` 和经授权的 `changes`、`camera` 或 `light`。美术确认当前摆放已满足意见时，可改传 `keepCurrent: true` 保留该版本。模型网关和引擎桥均已配置的公司项目可由地编 Agent 处理自然语言调整。
 
 ### 制作中接手单个模型
 
@@ -107,7 +122,9 @@ npm start
 
 仓库提供 Cocos Creator 3.8 扩展。将 `capabilities/mcp/cocos-studio-bridge/` 复制为目标工程的 `extensions/studio-scene-bridge/`，在扩展管理器启用，打开已保存的目标场景，从扩展菜单选择「启动美术地编 MCP」。工作台的 `STUDIO_ENGINE_MCP_URL` 填 `http://127.0.0.1:4396/mcp`。如设置令牌，应让编辑器进程和工作台读取同一 `STUDIO_ENGINE_MCP_KEY`。扩展仅监听本机。安装与启用由目标工程负责人执行。
 
-地编依次通过 `art_read_scene` 读取现场、`art_edit_scene` 提交带预期版本的局部修改，再读回保存结果并用 `art_capture_camera` 截取目标镜头。后端会校验可修改实例、镜头与灯光的授权范围。人工手调采用仅需读取和截图。Unity 需另配实现相同工具的桥；仓库内的原生扩展与工程导出面向 Cocos。
+Unity 6 在 Package Manager 选择 **Install package from disk**，打开 [Unity 桥的 package.json](./capabilities/mcp/unity-studio-bridge/package.json)。在工程里打开并保存目标场景，通过 **Tools → Playable Studio → Start Unity Bridge** 启动桥接。默认地址为 `http://127.0.0.1:4397/mcp`，填入工作台的 `STUDIO_UNITY_MCP_URL`。具体安装、原生测试命令见 [Unity 桥说明](./capabilities/mcp/unity-studio-bridge/README.md)。
+
+两个引擎都通过 `art_read_scene` 读取现场、`art_edit_scene` 提交带预期版本的修改，再读回结果并用 `art_capture_camera` 截取目标镜头。后端校验本次可修改的对象、镜头与灯光。连接 Unity 时，编辑结果直接保存在所选工程的原生场景中；Unity 项目的 ZIP 提供整场景 GLB、独立模型和实例清单。Cocos 项目的 ZIP 另外包含可编辑的 Creator 工程。
 
 ## 测试
 

@@ -165,10 +165,8 @@ async function serve(req, res) {
   const host = req.headers.host || '';
   if (!/^127\.0\.0\.1:\d+$/.test(host) || (req.headers.origin && req.headers.origin !== 'http://' + host))
     return send(403, { error: 'local client required' });
-  if (
-    process.env.STUDIO_ENGINE_MCP_KEY &&
-    req.headers.authorization !== 'Bearer ' + process.env.STUDIO_ENGINE_MCP_KEY
-  )
+  const key = process.env.STUDIO_COCOS_MCP_KEY || process.env.STUDIO_ENGINE_MCP_KEY;
+  if (key && req.headers.authorization !== 'Bearer ' + key)
     return send(401, { error: 'authentication required' });
   if (
     req.url !== '/mcp' ||

@@ -529,6 +529,24 @@ test('本地项目修改摆放后再次同步到自带 Cocos 桥，保留原节�
   await request(path + '/engine-sync', 'POST', { version: p.scene.version }, 409);
   assert.equal(slot.position.x, object.x + 3);
   assert.deepEqual((await request(path)).engineReceipt, last);
+  p = await request(path + '/scene-control', 'POST', { action: 'pause' });
+  assert.equal(p.sceneControl.state, 'paused');
+  await request(path + '/engine-sync', 'POST', { version: p.scene.version }, 409);
+  p = await request(path + '/scene-control', 'POST', { action: 'resume', version: p.scene.version });
+  assert.equal(p.scene.objects[0].x, object.x + 3);
+  assert.equal(p.engineManaged, false, '本地项目交回后继续使用显式同步');
+  assert.equal(p.sceneControl.paused, false);
+  // Apply a manual camera note through the local workflow, then explicitly sync it.
+  for (let i = 0; i < 100 && p.status !== 'review'; i++) { await delay(10); p = await request(path); }
+  p = await request(path + '/scene-feedback', 'POST', {
+    version:p.scene.version, feedback:'把主体的构图调得更紧凑', allowCamera:true, requestId:'manual-fov',
+  });
+  const fov = p.scene.camera.fov - 4;
+  p = await request(path + '/scene', 'PATCH', { version:p.scene.version, feedbackId:'manual-fov', camera:{ fov } });
+  for (let i = 0; i < 100 && p.status !== 'review'; i++) { await delay(10); p = await request(path); }
+  p = await sync();
+  assert.equal(bridge.ops.read(p.id).scene.camera.fov, fov);
+  assert.equal(slot.position.x, object.x + 3);
 });
 
 test('旧版首次同步的场景可继续修改，保存后读回中断可以重试且只写一次', async t => {

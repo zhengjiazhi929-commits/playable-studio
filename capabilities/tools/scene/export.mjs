@@ -28,7 +28,7 @@ const instructions = `# 美术场景交付包
 assets/models/ 内是本次场景使用的独立 GLB。studio-export.json 记录插槽、资产版本及文件路径。美术确认和材质微调可在绑定后的原生场景中进行。
 `;
 
-export async function createCocosPackage(scene, title, loadModel) {
+export async function createScenePackage(scene, title, loadModel, engine) {
   const files = {};
   const models = new Map();
   let totalBytes = 0;
@@ -56,8 +56,13 @@ export async function createCocosPackage(scene, title, loadModel) {
     }),
     camera: scene.camera, light: scene.light
   };
+  files['studio-export.json'] = jsonBytes({ ...manifest, engine });
+  files['整场景.glb'] = await composeScene(scene, title, models);
+  if (engine === 'unity') {
+    files['README.md'] = strToU8('# Unity 场景交付\n\n连接 Unity 编辑器制作时，原生场景保存在项目当前打开的 .unity 文件中。此 ZIP 提供可移交的场景和资产。\n\n将「整场景.glb」导入已安装 glTFast 的 Unity 工程，再将导入的场景预制体放入 Hierarchy。「assets/models」保留每款独立模型，「studio-export.json」记录实例、模型版本、镜头与灯光。\n');
+    return Buffer.from(zipSync(files, { level: 1 }));
+  }
   files['package.json'] = jsonBytes({ name: 'game-production-scene', version: '3.0.0', uuid: stableUuid(sceneUuid + '/project'), creator: { version: '3.8.8' } });
-  files['studio-export.json'] = jsonBytes(manifest);
   files['assets/scenes/Studio.scene'] = jsonBytes(buildNativeScene(scene, sceneUuid));
   files['assets/scenes/Studio.scene.meta'] = jsonBytes({
     ver: '1.1.27', importer: 'scene', imported: true, uuid: sceneUuid, files: ['.json'], subMetas: {}, userData: {}
@@ -65,7 +70,6 @@ export async function createCocosPackage(scene, title, loadModel) {
   files[extensionPath + 'package.json'] = jsonBytes(editor);
   files[extensionPath + 'main.cjs'] = await readFile(new URL('editor-main.cjs', import.meta.url));
   files[extensionPath + 'scene.cjs'] = await readFile(new URL('editor-scene.cjs', import.meta.url));
-  files['整场景.glb'] = await composeScene(scene, title, models);
   files['README.md'] = strToU8(instructions);
   return Buffer.from(zipSync(files, { level: 1 }));
 }

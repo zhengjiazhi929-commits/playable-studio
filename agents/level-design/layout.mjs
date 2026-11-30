@@ -4,10 +4,13 @@ import { problem } from '../../core/errors.mjs';
 import { log } from '../../core/events.mjs';
 import { completeWith } from '../../core/task-state.mjs';
 import { sceneItemsFor } from '../planning/parse-spec.mjs';
+import { renderGrayboxOverview } from '../../capabilities/tools/scene/graybox-preview.mjs';
+import { observeSceneWork, recordSceneProgress } from './progress.mjs';
 
-export async function prepareLayout(p, t, { env, usesEditor, buildInEditor }) {
+async function initialLayout(p, t, env, usesEditor, report) {
   let spec = p.spec;
   if (p.mode === 'connected' && !usesEditor) {
+    report('planning', '地编正在为各类资产规划初始坐标。');
     const layout = await askModel(
       env,
       'scene',
@@ -40,6 +43,7 @@ export async function prepareLayout(p, t, { env, usesEditor, buildInEditor }) {
         j.repairs++;
         j.previousIssue = reason;
         log(s, 'repair', '将坐标校验反馈给地编重新规划。', j.key);
+        recordSceneProgress(s, 'layout-retry', '初始坐标未通过检查，地编将重新规划。', { taskKey: j.key });
       };
     }
     spec = {
@@ -51,7 +55,8 @@ export async function prepareLayout(p, t, { env, usesEditor, buildInEditor }) {
       })),
     };
   }
-  let scene = planScene(spec);
+  report('preparing-layout', usesEditor ? '正在整理要送入引擎的占位物件和镜头。' : '正在工作台搭建占位物件和镜头。');
+  const scene = planScene(spec);
   const issues = layoutConflicts(scene, spec);
   if (issues.length && !usesEditor) {
     const reason = issues.join('；');
@@ -61,18 +66,36 @@ export async function prepareLayout(p, t, { env, usesEditor, buildInEditor }) {
         j.repairs++;
         j.previousIssue = reason;
         log(s, 'repair', '地编重新规划重叠物件：' + reason, j.key);
+        recordSceneProgress(s, 'layout-retry', '占位物件存在冲突，地编将重新规划。', { taskKey: j.key });
       };
     throw problem(422, reason);
   }
-  const live = usesEditor ? await buildInEditor(scene) : null;
-  if (live) scene = live.scene;
+  return scene;
+}
+
+export async function prepareLayout(p, t, { env, usesEditor, buildInEditor, onProgress, repo, refineLocalScene }) {
+  const initial = await observeSceneWork(onProgress, report => initialLayout(p, t, env, usesEditor, report));
+  if (typeof initial === 'function') return initial;
+  const live = usesEditor ? await buildInEditor(initial) : null;
+  const scene = live?.scene ?? (refineLocalScene ? refineLocalScene(initial) : initial);
+  const witness = live ? { ...live.witness, scenePath: live.receipt.scenePath } :
+    await observeSceneWork(onProgress, report => {
+      report('rendering-layout', '正在绘制工作台首版灰盒布局图。');
+      return { version: scene.version, source: 'local-layout', url: repo.saveFile(renderGrayboxOverview(scene), 'image/png') };
+    });
   return completeWith((s) => {
     if (s.scene) throw problem(409, '布局期间场景版本已变化。');
     s.scene = scene;
     if (live) {
       s.engineManaged = true;
       s.engineReceipt = live.receipt;
+      s.witness = live.witness;
     }
+    s.grayboxWitness = witness;
+    recordSceneProgress(s, 'graybox-ready', live ? '引擎已保存首版灰盒场景和目标镜头截图。' : '首版灰盒布局图已保存。', {
+      taskKey: t.key, sceneVersion: scene.version,
+      ...(live && { scenePath: live.receipt.scenePath, engineVersion: live.receipt.engineVersion }),
+    });
     log(s, 'scene', '占位场景已就绪，可在制作期间单独调整摆放。', t.key);
   });
 }

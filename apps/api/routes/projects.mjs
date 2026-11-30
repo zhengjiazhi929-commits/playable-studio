@@ -4,6 +4,7 @@ import { stageWitness } from '../../../review/scene-review.mjs';
 import { syncToEngine } from '../../../capabilities/mcp/client/engine-bridge.mjs';
 import { exportScene } from '../../../capabilities/tools/scene/tools.mjs';
 import { body, json, send } from '../http.mjs';
+import { observeSceneWork, recordSceneProgress } from '../../../agents/level-design/progress.mjs';
 
 export async function projectRoute(req, res, path, { repo, harness, env }) {
   const method = req.method;
@@ -31,6 +32,7 @@ export async function projectRoute(req, res, path, { repo, harness, env }) {
         throw problem(409, '场景资产核对后可导出。');
       const zip = await exportScene({
         scene: p.scene,
+        engine: p.engine,
         title: p.title,
         loadModel: (u) => repo.file(u).bytes,
       });
@@ -67,6 +69,10 @@ export async function projectRoute(req, res, path, { repo, harness, env }) {
             return json(res, await harness.approve(id, input));
           case 'scene-agent':
             return json(res, await harness.editEngine(id, input));
+          case 'scene-control':
+            return json(res, await harness.controlScene(id, input));
+          case 'scene-feedback':
+            return json(res, await harness.submitSceneFeedback(id, input));
           case 'engine-sync': {
             const p = repo.get(id);
             if (!p.scene || p.scene.version !== input.version)
@@ -76,9 +82,19 @@ export async function projectRoute(req, res, path, { repo, harness, env }) {
             return json(
               res,
               await harness.withEditor(id, async () => {
-                const receipt = await syncToEngine({ environment: env, project: p, repo });
+                const receipt = await observeSceneWork(
+                  (stage, label, details) => repo.change(id, current => recordSceneProgress(current, stage, label, details)),
+                  report => syncToEngine({ environment: env, project: p, repo, report }),
+                );
                 const saved = repo.change(id, (current) => {
                   current.engineReceipt = receipt;
+                  current.syncedBindings = {
+                    engineVersion: receipt.engineVersion, sceneVersion: receipt.sceneVersion,
+                    objects: p.scene.objects.map(({ id, modelUrl, assetVersion }) => ({ id, modelUrl, assetVersion })),
+                  };
+                  recordSceneProgress(current, 'synced', '编辑器已保存同步的场景。', {
+                    scenePath: receipt.scenePath, sceneVersion: receipt.sceneVersion, engineVersion: receipt.engineVersion,
+                  });
                   log(current, 'engine', '引擎已保存场景 v' + receipt.sceneVersion + '。');
                 });
                 if (saved.scene.version !== receipt.sceneVersion)
