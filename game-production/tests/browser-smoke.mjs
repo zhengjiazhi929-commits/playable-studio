@@ -6,7 +6,7 @@ import { chromium } from 'playwright';
 import { unzipSync } from 'fflate';
 import { createStudio } from '../server.mjs';
 
-const directory = await mkdtemp(join(tmpdir(), 'art-studio-browser-'));
+const directory = await mkdtemp(join(tmpdir(), 'game-production-browser-'));
 const studio = createStudio({ directory, env: {} });
 let browser;
 
@@ -23,6 +23,8 @@ try {
   page.on('pageerror', (error) => errors.push(error.message));
   page.setDefaultTimeout(45_000);
   await page.goto(origin);
+  assert.equal(await page.title(), '游戏制作平台 · Playable Studio');
+  await page.getByRole('heading', { name: '游戏制作平台', exact: true }).waitFor();
   await page.getByRole('button', { name: '填入示例需求' }).click();
   await page.getByRole('button', { name: '创建项目' }).click();
   await page.getByRole('button', { name: '启动生产' }).click();

@@ -100,7 +100,7 @@ export async function connectEngine(environment, requiredTools) {
     }
   }
 
-  const init = await rpc('initialize', {protocolVersion:protocol, capabilities:{}, clientInfo:{name:'art-studio',version:'0.1'}});
+  const init = await rpc('initialize', {protocolVersion:protocol, capabilities:{}, clientInfo:{name:'game-production',version:'0.1'}});
   if (typeof init.protocolVersion !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(init.protocolVersion)) {
     throw problem(502, '引擎 MCP 未返回有效的协议版本。');
   }

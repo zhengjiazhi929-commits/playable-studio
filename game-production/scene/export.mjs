@@ -56,7 +56,7 @@ export async function createCocosPackage(scene, title, loadModel) {
     }),
     camera: scene.camera, light: scene.light
   };
-  files['package.json'] = jsonBytes({ name: 'art-studio-scene', version: '3.0.0', uuid: stableUuid(sceneUuid + '/project'), creator: { version: '3.8.8' } });
+  files['package.json'] = jsonBytes({ name: 'game-production-scene', version: '3.0.0', uuid: stableUuid(sceneUuid + '/project'), creator: { version: '3.8.8' } });
   files['studio-export.json'] = jsonBytes(manifest);
   files['assets/scenes/Studio.scene'] = jsonBytes(buildNativeScene(scene, sceneUuid));
   files['assets/scenes/Studio.scene.meta'] = jsonBytes({

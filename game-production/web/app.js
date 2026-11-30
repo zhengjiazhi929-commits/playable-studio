@@ -49,7 +49,7 @@ function nav(list, idActive = '') {
 function breadcrumb(label = '') {
   $('#crumb').innerHTML = label
     ? '<a href="#/">工作区</a><i aria-hidden="true">/</i><span>' + html(label) + '</span>'
-    : '<span>工作区</span><i aria-hidden="true">/</i><span>美术工作台</span>';
+    : '<span>工作区</span><i aria-hidden="true">/</i><span>游戏制作平台</span>';
 }
 function showServices() {
   const map = { model: '模型网关', art: '美术服务', engine: '引擎连接' };
@@ -125,7 +125,7 @@ async function route() {
   if ($('#viewer').open) $('#viewer').close();
   const [page, key, requestedTab] = parts();
   main.innerHTML = '<div class="busy">正在读取工作区…</div>';
-  document.title = '美术工作台 · Playable Studio';
+  document.title = '游戏制作平台 · Playable Studio';
   breadcrumb();
   nav(projects);
   try {

@@ -55,7 +55,7 @@ test('导入 Word 段落和表格中的需求', () => {
 });
 
 test('本地 HTTP 混合资产项目、导入、编辑、验收、导出及重启恢复', async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), 'art-studio-test-'));
+  const dir = await mkdtemp(join(tmpdir(), 'game-production-test-'));
   let client = await open(dir);
   t.after(async () => {
     await client.app.close();
@@ -166,7 +166,7 @@ test('本地 HTTP 混合资产项目、导入、编辑、验收、导出及重�
   assert.equal((await req(url + '/engine-sync', 'POST', { version: p.scene.version })).status, 409);
 });
 test('公司模式缺少参考图、网关时明确阻塞；本地与公司资产分区', async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), 'art-studio-gates-')),
+  const dir = await mkdtemp(join(tmpdir(), 'game-production-gates-')),
     c = await open(dir);
   t.after(async () => {
     await c.app.close();

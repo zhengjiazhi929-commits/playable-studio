@@ -7,7 +7,7 @@ export function encodeFixture(asset, partNames) {
   const doc = {
     asset: {
       version: '2.0',
-      generator: 'Art Studio · original local procedural fixture',
+      generator: 'Game Production · original local procedural fixture',
       extras: { productionMode: 'local-fixture', companyStyleApproved: false },
     },
     scene: 0,

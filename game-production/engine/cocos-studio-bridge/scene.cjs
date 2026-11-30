@@ -6,6 +6,7 @@ module.paths.push(require('node:path').join(Editor.App.path, 'node_modules'));
 const vec = (p) => [p.x, p.y, p.z];
 const color = (c) => [c.r, c.g, c.b];
 const META = '__StudioBindings__';
+const PROJECT_ROOT_PREFIX = 'Game Production ';
 const cubeId = '1263d74c-8167-4928-91a6-4e2672411f47@a804a';
 const materialId = '620b6bf3-0369-4560-837f-2a2c00b73c26';
 const finiteVec = (v, lo = -10000, hi = 10000) =>
@@ -72,11 +73,14 @@ function bindings(root, cc) {
   if (!camera || !light) throw Error('缺少项目主镜头或主光源。');
   return { marker, meta, node, camera, light };
 }
+function projectRoot(scene, projectId) {
+  return scene.getChildByName(PROJECT_ROOT_PREFIX + projectId) || scene.getChildByName('Art Studio ' + projectId);
+}
 function read(projectId) {
   const cc = require('cc'),
     current = cc.director.getScene();
   if (!current) throw Error('请打开已保存的 3D 场景。');
-  const root = current.getChildByName('Art Studio ' + projectId);
+  const root = projectRoot(current, projectId);
   const base = { sceneUuid: current.uuid, engineVersion: revision(current, cc) };
   if (!root) return { ...base, scene: null, lastRequestId: null };
   const { meta, node, camera, light } = bindings(root, cc);
@@ -156,7 +160,7 @@ function lightSettings(cc, l, settings) {
   l.illuminance = settings.illuminance;
 }
 function makeRoot(cc, id, s) {
-  const root = new cc.Node('Art Studio ' + id);
+  const root = new cc.Node(PROJECT_ROOT_PREFIX + id);
   const meta = {
     scene: s,
     slots: Object.create(null),
@@ -291,7 +295,7 @@ async function edit(projectId, sceneUuid, expectedVersion, command, prefabs) {
       conflict('载入资源期间现场已发生更改。');
     const root = initialize
       ? (newRoot = makeRoot(cc, projectId, s))
-      : current.getChildByName('Art Studio ' + projectId);
+      : projectRoot(current, projectId);
     const { meta, node, camera, light, marker } = bindings(root, cc);
     const mounts = items.map((item) => {
       const mount = node(meta.slots[item.id]).getChildByName('Studio Visual');
@@ -375,7 +379,7 @@ function capture(projectId, expectedVersion, sceneUuid) {
   const cc = require('cc'),
     s = cc.director.getScene();
   if (!s || s.uuid !== sceneUuid || revision(s, cc) !== expectedVersion) conflict('截图前场景已经变化。');
-  const root = s.getChildByName('Art Studio ' + projectId);
+  const root = projectRoot(s, projectId);
   if (!root) throw Error('场景中缺少地编镜头。');
   const { camera } = bindings(root, cc),
     w = 640,

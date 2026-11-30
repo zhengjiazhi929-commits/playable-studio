@@ -327,7 +327,7 @@ test('原生 Cocos 处理器就地挂模型、保留手调高度和锚点，实�
     { initialize: s, patch: { changes: [] }, appearances: [], requestId: 'one' },
     {},
   );
-  const stage = scene.getChildByName('Art Studio p'),
+  const stage = scene.getChildByName('Game Production p'),
     slot = stage.getChildByName('桌');
   slot.setPosition(2, 5, 3);
   slot.setScale(1, 1.5, 1);
@@ -382,4 +382,27 @@ test('原生 Cocos 处理器就地挂模型、保留手调高度和锚点，实�
   assert.throws(() => ops.read('p'), /替换/);
   model.removeFromParent();
   assert.throws(() => ops.read('p'), /缺少/);
+});
+
+test('旧版 Cocos 项目沿用原节点、镜头与版本继续编辑', async () => {
+  const { ops, scene } = await loadNative();
+  const initial = ops.read('p');
+  const create = { initialize: planScene(spec), patch: { changes: [] }, appearances: [], requestId: 'create' };
+  await ops.edit('p', scene.uuid, initial.engineVersion, create, {});
+  const stage = scene.getChildByName('Game Production p');
+  stage.name = 'Art Studio p';
+  const slot = stage.getChildByName('桌');
+  const prior = ops.read('p');
+  assert.equal(prior.lastRequestId, 'create');
+  assert.match(ops.capture('p', prior.engineVersion, scene.uuid).dataUrl, /^data:image\/png;base64,/);
+  assert.equal(ops.read('p').engineVersion, prior.engineVersion);
+  await assert.rejects(ops.edit('p', scene.uuid, prior.engineVersion, create, {}), /建场状态已变化/);
+  await ops.edit('p', scene.uuid, prior.engineVersion, {
+    patch: { changes: [{ id: 'a--1', x: 3 }] }, appearances: [], requestId: 'update',
+  }, {});
+  assert.equal(scene.children.length, 1);
+  assert.equal(scene.getChildByName('Art Studio p'), stage);
+  assert.equal(stage.getChildByName('桌'), slot);
+  assert.equal(slot.position.x, 3);
+  assert.equal(ops.read('p').lastRequestId, 'update');
 });

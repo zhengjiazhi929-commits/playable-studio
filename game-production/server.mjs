@@ -1,8 +1,10 @@
 import http from 'node:http';
 import { createHash } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { resolve, extname, sep } from 'node:path';
+import { resolve, dirname, extname, sep } from 'node:path';
+import { parseEnv } from 'node:util';
 import { Repository, problem, log } from './core/db.mjs';
 import { stageWitness } from './core/scene-acceptance.mjs';
 import { assetRequirements } from './core/asset-requirements.mjs';
@@ -13,6 +15,24 @@ import { syncToEngine } from './core/engine-bridge.mjs';
 import { extractBrief } from './core/brief-text.mjs';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
+// A pull renames tracked source files but leaves ignored databases and configuration in place.
+function persistedFile(appDirectory, relative) {
+  const current = resolve(appDirectory, relative);
+  if (existsSync(current)) return current;
+  const previous = resolve(appDirectory, '..', 'art-studio', relative);
+  return existsSync(previous) ? previous : current;
+}
+
+export function cliSettings(appDirectory = root, ambient = process.env) {
+  const envFile = persistedFile(appDirectory, '.env');
+  const fileSettings = existsSync(envFile) ? parseEnv(readFileSync(envFile, 'utf8')) : {};
+  const env = { ...fileSettings, ...ambient };
+  const directory = env.STUDIO_DATA_DIR
+    ? resolve(ambient.STUDIO_DATA_DIR ? process.cwd() : dirname(envFile), env.STUDIO_DATA_DIR)
+    : dirname(persistedFile(appDirectory, '.art-data/studio.sqlite'));
+  return { directory, env };
+}
+
 const mimeTypes = {
   '.js': 'text/javascript',
   '.mjs': 'text/javascript',
@@ -101,7 +121,8 @@ function importAsset(repo, input) {
   });
 }
 export function createStudio({ directory, env = process.env, ...options } = {}) {
-  const repo = new Repository(resolve(directory || env.STUDIO_DATA_DIR || resolve(root, '.art-data')));
+  const dataDirectory = directory || env.STUDIO_DATA_DIR || dirname(persistedFile(root, '.art-data/studio.sqlite'));
+  const repo = new Repository(resolve(dataDirectory));
   const harness = new Harness(repo, env, options);
   repo.archiveLegacyApprovals();
   harness.seed();
@@ -274,10 +295,11 @@ export function createStudio({ directory, env = process.env, ...options } = {}) 
   };
 }
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
-  const app = createStudio(),
-    port = Number(process.env.PORT || 4388);
+  const settings = cliSettings();
+  const app = createStudio(settings),
+    port = Number(settings.env.PORT || 4388);
   app.server.listen(port, '127.0.0.1', () =>
-    console.log('美术工作台 http://127.0.0.1:' + app.server.address().port),
+    console.log('游戏制作平台 http://127.0.0.1:' + app.server.address().port),
   );
   for (const sig of ['SIGTERM', 'SIGINT'])
     process.once(sig, async () => {

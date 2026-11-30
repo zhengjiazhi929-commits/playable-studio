@@ -24,7 +24,7 @@ export function creation(projects) {
         `<a class="project-row" href="#/p/${id(p.id)}"><strong>${html(p.title)}</strong>${pill(p.status)}<time class="meta">${html(at(p.updatedAt))}</time><span class="arrow" aria-hidden="true">↗</span></a>`,
     )
     .join('');
-  return `<header class="page-head"><div><h1>美术工作台</h1><p class="sub">从策划需求单开始，制作 3D 资产与可编辑场景。</p></div></header>
+  return `<header class="page-head"><div><h1>游戏制作平台</h1><p class="sub">从策划需求单开始，制作 3D 资产与可编辑场景。</p></div></header>
     <div class="create-grid"><section class="form-card"><h2>新建美术项目</h2><form id="create" class="form-stack">
     <label class="field">项目名称<input name="title" type="text" required placeholder="例如：烘焙厨房" maxlength="120"></label>
     <label class="field">策划需求单<textarea name="brief" required placeholder="描述场景、所需物件和摆放关系，也可以直接粘贴需求单。"></textarea></label>
