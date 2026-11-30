@@ -4,9 +4,11 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { bgeInstalled, bgeCacheId, encodeBge } from './bge.mjs';
 import { postGateway } from '../../capabilities/models/gateway.mjs';
 const exec = promisify(execFile);
 const source = fileURLToPath(new URL('./ChineseEmbedding.swift', import.meta.url));
+const bgeQueryPrefix = '为这个句子生成表示以用于检索相关文章：';
 const sha = (s) => createHash('sha256').update(s).digest('hex');
 
 export class AssetEmbeddings {
@@ -51,27 +53,46 @@ export class AssetEmbeddings {
       child.stdin.end(JSON.stringify(texts));
     });
   }
-  async vectors(texts, remote) {
-    const model = remote
-      ? 'gateway:' + this.env.STUDIO_MODEL_URL + '/' + this.env.STUDIO_EMBEDDING_MODEL
-      : 'apple:zh-sentence:v1';
-    const keys = texts.map((t) => sha(model + '|' + t)),
-      out = keys.map((k) => this.repo.vector(k));
-    const missing = out.map((v, i) => (v ? null : i)).filter((i) => i !== null);
+  get localProvider() {
+    if (bgeInstalled(this.env)) return 'bge';
+    return process.platform === 'darwin' ? 'apple' : null;
+  }
+
+  label(provider) {
+    if (provider === 'bge') return 'BAAI/bge-small-zh-v1.5';
+    if (provider === 'apple') return 'Apple 中文句向量';
+    if (provider === 'gateway') return '公司 Embedding · ' + this.env.STUDIO_EMBEDDING_MODEL;
+    return '关键词';
+  }
+
+  async infer(input, provider) {
+    if (provider === 'bge') return encodeBge(input, this.env);
+    if (provider === 'apple') return this.encodeNative(input);
+    const data = await postGateway(this.env, 'embeddings', {
+      model: this.env.STUDIO_EMBEDDING_MODEL,
+      input,
+    });
+    return data.data?.sort((a, b) => a.index - b.index).map((r) => r.embedding);
+  }
+
+  async vectors(query, passages, provider) {
+    const texts = [query, ...passages];
+    let namespace = 'apple:zh-sentence:v1';
+    if (provider === 'gateway')
+      namespace = 'gateway:' + this.env.STUDIO_MODEL_URL + '/' + this.env.STUDIO_EMBEDDING_MODEL;
+    if (provider === 'bge') {
+      namespace = bgeCacheId;
+      // The Chinese BGE retrieval instruction is used only for the search query.
+      texts[0] = bgeQueryPrefix + query;
+    }
+    const keys = texts.map((text) => sha(namespace + '|' + text));
+    const out = keys.map((key) => this.repo.vector(key));
+    const valid = (v) => Array.isArray(v) && v.length >= 2 && v.every(Number.isFinite) &&
+      (provider !== 'bge' || (v.length === 512 && Math.abs(v.reduce((sum, n) => sum + n * n, 0) - 1) < 0.002));
+    const missing = out.map((v, i) => valid(v) ? null : i).filter((i) => i !== null);
     if (!missing.length) return out;
-    const input = missing.map((i) => texts[i]);
-    let vectors;
-    if (remote) {
-      const data = await postGateway(this.env, 'embeddings', {
-        model: this.env.STUDIO_EMBEDDING_MODEL,
-        input,
-      });
-      vectors = data.data?.sort((a, b) => a.index - b.index).map((r) => r.embedding);
-    } else vectors = await this.encodeNative(input);
-    if (
-      vectors?.length !== input.length ||
-      vectors.some((v) => !Array.isArray(v) || v.length < 2 || !v.every(Number.isFinite))
-    )
+    const vectors = await this.infer(missing.map((i) => texts[i]), provider);
+    if (!Array.isArray(vectors) || vectors.length !== missing.length || !vectors.every(valid))
       throw Error('向量返回无效');
     for (const [j, i] of missing.entries()) {
       out[i] = vectors[j];

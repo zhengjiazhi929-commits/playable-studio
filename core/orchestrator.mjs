@@ -43,9 +43,10 @@ export class Harness {
     this.pumping = false;
     this.nextTimer = null;
     this.pollMs = options.pollMs ?? 3000;
+    const search = this.search;
     this.integration = {
       model: Boolean(env.STUDIO_MODEL_URL && env.STUDIO_MODEL_KEY && env.STUDIO_MODEL),
-      embedding: Boolean(this.search.remote || process.platform === 'darwin'),
+      get embedding() { return Boolean(search.vectorAvailable ?? search.remote); },
       art: Boolean(this.provider),
       engine: Boolean(env.STUDIO_ENGINE_MCP_URL || env.STUDIO_COCOS_MCP_URL || env.STUDIO_UNITY_MCP_URL),
     };

@@ -89,13 +89,16 @@ export async function matchAsset(asset, project, search, env, judge = askModel) 
     ...asset.parts,
     project.styleVersion,
   ]).join(' ');
-  const { assets: cards, method } = await search.find(query, {
+  const { assets: cards, method, semanticProvider } = await search.find(query, {
     name: asset.name,
     connected: project.mode === 'connected',
     limit: 12,
   });
   const candidates = cards
-    .filter((c) => c.exact || c.score >= 0.58)
+    // A Chinese paraphrase can have high BGE cosine similarity but little keyword overlap.
+    // Let the best of those candidates reach the review below, without relaxing automatic adoption.
+    .filter((c, rank) => c.exact || c.score >= 0.58 ||
+      (semanticProvider === 'bge' && rank < 3 && c.semantic >= 0.58))
     .map((card) => ({
       card,
       assessment: checkCandidate(asset, card, project),

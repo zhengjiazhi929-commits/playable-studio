@@ -40,10 +40,22 @@ export class AssetSearch {
   constructor(repo, env) {
     this.repo = repo;
     this.embeddings = new AssetEmbeddings(repo, env);
-    this.name = process.platform === 'darwin' ? 'Apple 中文句向量' : '关键词';
   }
   get remote() {
     return this.embeddings.remote;
+  }
+  get name() {
+    return this.embeddings.label(this.embeddings.localProvider);
+  }
+  get backends() {
+    const local = this.embeddings.localProvider;
+    return {
+      local: this.embeddings.label(local),
+      connected: this.remote ? this.embeddings.label('gateway') : local ? this.embeddings.label(local) : '未配置',
+    };
+  }
+  get vectorAvailable() {
+    return Boolean(this.remote || this.embeddings.localProvider);
   }
   async find(query, { connected = false, limit = 8, name = query } = {}) {
     const latest = new Map();
@@ -53,21 +65,19 @@ export class AssetSearch {
     const needle = query.trim().slice(0, 1200);
     if (!needle) return { assets: cards.slice(0, 100), method: '资产目录' };
     if (!cards.length) return { assets: [], method: '资产目录为空' };
-    let method = '关键词',
-      vectors = null;
-    try {
-      if (connected && this.remote) {
-        vectors = await this.embeddings.vectors([needle, ...cards.map(aliasText)], true);
-        method = '公司 Embedding + 关键词';
-      } else if (process.platform === 'darwin') {
-        vectors = await this.embeddings.vectors([needle, ...cards.map(aliasText)], false);
-        method = this.name + ' + 关键词';
+    const provider = connected && this.remote ? 'gateway' : this.embeddings.localProvider;
+    if (connected && !provider) throw problem(503, '公司模式需要可用的本地或公司 Embedding 服务。');
+    let method = '关键词', vectors = null;
+    if (provider) {
+      const label = this.embeddings.label(provider);
+      try {
+        vectors = await this.embeddings.vectors(needle, cards.map(aliasText), provider);
+        method = label + ' + 关键词';
+      } catch {
+        if (connected) throw problem(503, label + ' 暂不可用，请恢复向量服务后重试。', 'EMBEDDING_UNAVAILABLE');
+        method = '关键词（本次 ' + label + ' 不可用）';
       }
-    } catch (error) {
-      if (connected) throw problem(503, '语义检索暂不可用，请恢复向量服务后重试。', 'EMBEDDING_UNAVAILABLE');
-      method = '关键词（本机句向量未就绪）';
     }
-    if (connected && !vectors) throw problem(503, '公司模式需要配置 Embedding，或在本机启用中文句向量。');
     const assets = cards
       .map((c, i) => {
         const literal = [c.name, ...(c.tags || [])].some((s) => fold(s) === fold(name));
@@ -79,6 +89,6 @@ export class AssetSearch {
       })
       .sort((a, b) => b.score - a.score || a.name.localeCompare(b.name))
       .slice(0, limit);
-    return { assets, method };
+    return { assets, method, semanticProvider: vectors ? provider : null };
   }
 }

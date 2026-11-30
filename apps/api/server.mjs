@@ -66,7 +66,8 @@ export function createStudio({ directory, env = process.env, ...options } = {}) 
         editors: Object.fromEntries(['cocos', 'unity'].map(engine => [
           engine, { configured: Boolean(engineEnvironment(env, { engine }).STUDIO_ENGINE_MCP_URL) },
         ])),
-        embeddingBackend: harness.search.remote ? '公司 Embedding' : harness.search.name,
+        embeddingBackend: harness.search.name,
+        embeddingBackends: harness.search.backends,
         workers: { main: true, art: true, scene: true, gameplay: gameplayRole.enabled },
         orchestrator: 'backend',
         agents: [

@@ -47,11 +47,17 @@ npm start
 ## 资产、上下文与恢复
 
 - SQLite 存项目原文、结构化规格、任务状态、远端生成任务 ID、事件和验收记录。模型与图片按内容哈希保存，同一内容复用同一份文件。项目资产引用保留具体版本。
-- 目录检索结合名称、标签和向量相似度。macOS 优先使用系统中文句向量，首次运行需要可用的 Swift 编译器和系统语言资源。本地向量不可用时显示关键词模式。公司模式可配置独立 Embedding 模型。样例资产不会进入公司模式候选。
+- 资产目录把关键词与语义相似度结合起来排序。安装本地 BGE 后，目录搜索和规划 Agent 的资产检索共用它。公司项目可以单独配置网关 Embedding，样例资产不会进入公司项目的候选。
 - 任务上下文按角色组装。3D Worker 读取当前对象、分件、风格、参考图及上轮问题。地编读取实例和布局规格。项目原始资料、版本和历史决策都可以在工作台查回。
 - 服务启动时从 SQLite 恢复中断任务。外部媒体任务先记录稳定的幂等键，收到任务 ID 后通过轮询取结果。公司适配器必须支持同一幂等键返回同一任务。人工重试终态失败任务会消耗一次新的生成机会。
 - 默认服务只监听本机，数据保存在 `.art-data/`。可用 `STUDIO_DATA_DIR` 指定其他目录。备份时请先停止服务并复制整个目录，包含 SQLite 和文件内容。项目和凭证均不提交到仓库。
 - 升级已有工作区后，在仓库根目录运行 `npm start`。启动时分别查找数据库和 `.env`，依次使用根目录、原 `game-production/`、更早的 `art-studio/` 中已有的文件。
+
+### 本地中文资产检索
+
+首次安装需要 Python 3.9–3.12、curl 和网络连接。在仓库根目录运行 `npm run setup:bge`，再启动工作台。在首页的「服务连接」里可查看本地检索模型，在「资产目录」搜索后可看到本次使用的方法。
+
+工作台使用 [BAAI/bge-small-zh-v1.5](https://huggingface.co/BAAI/bge-small-zh-v1.5) 对资产名称、标签、部件与描述做本地向量检索。默认安装在 `~/.cache/playable-studio/bge-small-zh-v1.5`，查询和资产内容在本机编码。现有资产会在首次检索时生成 BGE 向量并缓存，切换模型后无需重新上传 GLB。未安装 BGE 时，macOS 可使用系统中文句向量，其他本地环境可使用关键词检索。
 
 ## 配置公司服务
 
@@ -61,7 +67,7 @@ npm start
 | --- | --- |
 | `STUDIO_MODEL_URL`、`STUDIO_MODEL_KEY`、`STUDIO_MODEL` | 兼容 `POST chat/completions` 且支持 JSON 输出。美术描述请求需要视觉输入，会附项目选择的真实图片。 |
 | `STUDIO_SCENE_MODEL` | 填写公司网关实际分配的地编模型 ID，例如公司开通的 GPT-6.2 Astra。实时地编要求网关支持带图输入和指定函数的工具调用。 |
-| `STUDIO_EMBEDDING_MODEL` | 通过同一根路径下的 `POST embeddings` 生成查询和资产卡片向量。 |
+| `STUDIO_EMBEDDING_MODEL` | 公司项目通过同一网关的 `POST embeddings` 生成查询和资产卡片向量。留空时使用本机可用的语义检索模型。 |
 | `STUDIO_ART_URL`、`STUDIO_ART_KEY` | 公司媒体适配器。支持概念图、组件拆分和图生 3D 三种任务，使用下述协议。 |
 | `STUDIO_ENGINE_MCP_URL`、`STUDIO_ENGINE_MCP_KEY` | 可选的编辑器 HTTP MCP 地址和令牌。公司模式配置桥后，制作任务会自动连接已运行的桥，先搭占位场景，正式模型就绪后绑定。 |
 | `STUDIO_COCOS_MCP_URL`、`STUDIO_UNITY_MCP_URL` | 分别指向目标编辑器。在创建项目的 HTTP 请求中传 `engine: "cocos"` 或 `"unity"`，项目会保存选择。已有项目默认使用 Cocos，继续兼容原来的 `STUDIO_ENGINE_MCP_URL`。公司模式显式选择的引擎须有对应地址。本地模式仍通过 `POST /engine-sync` 显式同步。 |

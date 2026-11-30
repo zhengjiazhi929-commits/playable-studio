@@ -52,15 +52,18 @@ function menuLink(href, key, text, active, extra = '') {
   return `<a href="${href}" ${active ? 'aria-current="page"' : ''}>${icon(key)}<span>${html(text)}</span>${extra}</a>`;
 }
 function serviceInfo() {
-  const labels = { model: '模型网关', art: '美术服务', embedding: '向量检索' };
+  const providers = services.embeddingBackends;
+  const separateProviders = providers && providers.local !== providers.connected;
+  const labels = { model: '模型网关', art: '美术服务', embedding: separateProviders ? '本地向量检索' : '向量检索' };
   const rows = Object.entries(labels).map(([k, v]) => [
     v,
     k === 'embedding'
-      ? services.embeddingBackend || '本地'
+      ? providers?.local || services.embeddingBackend || '本地'
       : services.integrations?.[k]
         ? '已配置'
         : '未配置',
   ]);
+  if (separateProviders) rows.push(['公司项目向量检索', providers.connected]);
   for (const engine of ['cocos', 'unity'])
     rows.push([
       engine === 'cocos' ? 'Cocos Creator' : 'Unity',
