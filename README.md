@@ -2,16 +2,45 @@
 
 把策划需求单转成资产清单、模型和可编辑场景。首版支持本地完整试跑，以及按接口协议接入公司的模型与媒体服务。
 
-## 本地启动
+## 本地使用
 
-在仓库根目录使用 Node.js 22.13 或更高版本运行以下命令。
+### 启动工作台
+
+如果这台电脑的工作台已经在运行，直接用浏览器打开[本地工作台](http://127.0.0.1:4388/)。如果服务已停止，在平台源码目录（含 `package.json` 和 `package-lock.json`）打开终端，执行 `npm start`。使用期间保持终端开启，结束时按 `Ctrl+C` 停止服务。
+
+第一次在这台电脑上运行时，先安装 Node.js 22.13 或更高版本，再在平台源码目录执行以下命令。
 
 ```sh
 npm ci
 npm start
 ```
 
-打开 [本地游戏制作平台](http://127.0.0.1:4388)。首页支持直接描述游戏，也可以导入 DOCX、TXT 或 Markdown 需求单。选择 Cocos Creator 或 Unity，点击「生成项目规格」。第一次体验可以先点「填入示例需求」，也可以从「继续已有项目」回到之前的进度。
+### 连接这台电脑上的 Cocos 或 Unity
+
+1. 安装游戏工程使用的编辑器，支持 Cocos Creator 3.8.x 和 Unity 6。工作台与编辑器运行在同一台电脑上。
+2. **每个游戏工程准备一次插件。** 平台导出的 Cocos 工程已带插件。团队工程已包含插件时，直接进入下一步。首次接入其他工程时，在**平台源码目录**的终端中按引擎选一条命令，把引号内的路径换为**游戏工程的根目录**。如果工作台正占用终端，可另开一个终端。
+
+   ```sh
+   npm run setup:editor -- cocos "/path/to/CocosProject" --upgrade
+   npm run setup:editor -- unity "/path/to/UnityProject" --upgrade
+   ```
+
+3. 用编辑器打开这个游戏工程，再打开并保存目标场景。Unity 首次打开时，等待依赖导入与脚本编译完成。若 Cocos 显示插件未启用，在「扩展 → 扩展管理器」的项目页启用 `studio-scene-bridge`。插件加载后会自动启动。一次打开一个要连接的同类工程。
+4. 在工作台点「服务连接」，确认所选编辑器显示**已连接**。工作台已有场景后，进入「地编 → 引擎现场」，点「同步当前场景到引擎」。这会写入编辑器当前打开的场景，成功后可看到已保存的场景版本和路径。
+
+团队分发时，把插件目录提交到**游戏工程或游戏模板仓库**。Cocos 对应 `extensions/studio-scene-bridge/`，Unity 对应 `Packages/com.playablestudio.scene-bridge/`。同事拉取这个工程即可从第 3 步开始。已有 1.0.0 版插件时，`--upgrade` 会在游戏工程根目录的 `.playable-studio-backup-*/` 保留旧插件。有团队定制时，提交前可从备份合入。[Cocos 工程扩展说明](https://docs.cocos.com/creator/3.8/manual/en/editor/extension/install.html) · [Unity 插件说明](./capabilities/mcp/unity-studio-bridge/README.md)
+
+### 换到另一台电脑
+
+1. **带上平台源码。** 拷贝平台源码 ZIP，也可以在这个 GitHub 仓库的首页点 **Code → Download ZIP**。在新电脑解压，进入含 `package.json` 的目录，按上面的「启动工作台」步骤准备 Node.js 和运行 `npm ci`。
+2. **带上游戏工程。** 要继续在原工程中地编，拷贝整个游戏工程，或从游戏工程仓库拉取带插件的版本。若准备使用一个全新的游戏工程，按上面的「连接这台电脑上的 Cocos 或 Unity」安装一次插件。
+3. **按需迁移已有项目和资产。** 如需带走工作台里的项目记录、已入库模型和图片，先停止两台电脑上的工作台，把旧电脑的整个隐藏目录 `.art-data/` 复制到新电脑的平台源码目录。若新电脑已有数据，先把原目录移开备份。使用 `STUDIO_DATA_DIR` 时，复制该设置指向的实际数据目录，并在新电脑指向迁移后的目录。
+4. **按需恢复本机服务。** 想继续使用 BGE 中文资产检索时，在新电脑准备 Python 3.9–3.12、curl 和网络连接，再执行 `npm run setup:bge`。使用公司服务时，从 `.env.example` 建立新电脑的 `.env`，填好对应服务的配置。
+5. 在新电脑运行 `npm start`，用**新电脑的浏览器**打开[本地工作台](http://127.0.0.1:4388/)。需要连编辑器时，打开新电脑上的游戏工程，在「服务连接」查看状态。
+
+### 开始制作
+
+首页支持直接描述游戏，也可以导入 DOCX、TXT 或 Markdown 需求单。选择 Cocos Creator 或 Unity，点击「生成项目规格」。第一次体验可以先点「填入示例需求」，也可以从「继续已有项目」回到之前的进度。
 
 - **项目规格**可分别核对玩法规则、资产清单、场景要求和验收标准。资产清单显示复用、新做和需要人工确认的模型。确认后点击「开始制作」，模型制作和地编即可并行。
 - **项目对话**贯穿规格、模型和地编页面。本地样例支持查询项目进度、补充指定规格、调整数量、提交模型返修或地编意见等操作，完整对话记录保存在项目中。
@@ -138,24 +167,9 @@ npm start
 | 分件图 `segment` | `part` 填规格中的分件名，`image` 提交该分件改好的图片 |
 | 模型 `model` | 先通过 `POST /api/library` 上传 GLB，再提交 `assetId` 和 `assetVersion`。后端校验通过即采用，可继续替换场景占位或上一版模型。 |
 
-### 连接编辑器
+### 编辑器接口与导出
 
-本地工作台会检测同一台电脑上的 Cocos（4396 端口）和 Unity（4397 端口）。平台导出的 Cocos 工程已包含插件。给团队准备已有工程或工程模板时，维护者先拉取工作台仓库的最新代码，再在工作台仓库根目录选一条命令运行：
-
-```sh
-npm run setup:editor -- cocos "/path/to/CocosProject" --upgrade
-npm run setup:editor -- unity "/path/to/UnityProject" --upgrade
-```
-
-在**游戏工程的仓库**中提交并推送生成的目录。Cocos Creator 3.8 提交 `extensions/studio-scene-bridge/`，Unity 6 提交 `Packages/com.playablestudio.scene-bridge/`。使用模板的团队也可以直接把插件提交到模板仓库。[Unity 桥说明](./capabilities/mcp/unity-studio-bridge/README.md)
-
-已有 1.0.0 版插件时，命令会把整个旧插件移到游戏工程根目录下的 `.playable-studio-backup-*/`，并打印备份路径。如有团队定制，提交前可从备份逐项合入。提交时只选择对应的插件目录。
-
-团队成员拉取工程、用对应编辑器打开，等插件加载后即可在工作台查看连接状态。同步前请打开并保存要编辑的场景。Unity 首次打开工程会解析包依赖并编译脚本。若 Cocos 显示插件未启用，在项目扩展管理器启用一次即可。同一台电脑一次打开一个要连接的同类工程。[Cocos 工程扩展说明](https://docs.cocos.com/creator/3.8/manual/en/editor/extension/install.html)
-
-打开工作台的「服务连接」可查看插件的在线状态。连接检测只做握手。手动将当前工作台场景写入打开的工程时，在「地编 → 引擎现场」点「同步当前场景到引擎」，同步成功后可查看保存回执。
-
-两个引擎都通过 `art_read_scene` 读取现场、`art_edit_scene` 提交带预期版本的修改，再读回结果并用 `art_capture_camera` 截取目标镜头。后端校验本次可修改的对象、镜头与灯光。连接 Unity 时，编辑结果直接保存在所选工程的原生场景中；Unity 项目的 ZIP 提供整场景 GLB、独立模型和实例清单。Cocos 项目的 ZIP 另外包含可编辑的 Creator 工程。
+工作台默认检测本机 Cocos 的 4396 端口和 Unity 的 4397 端口。两个引擎都通过 `art_read_scene` 读取现场、`art_edit_scene` 提交带预期版本的修改，再读回结果并用 `art_capture_camera` 截取目标镜头。后端校验本次可修改的对象、镜头与灯光。连接 Unity 时，编辑结果直接保存在所选工程的原生场景中；Unity 项目的 ZIP 提供整场景 GLB、独立模型和实例清单。Cocos 项目的 ZIP 另外包含可编辑的 Creator 工程。
 
 ## 测试
 
