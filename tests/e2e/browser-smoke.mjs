@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium } from 'playwright';
@@ -18,53 +18,113 @@ try {
     headless: true,
     args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'],
   });
-  const page = await browser.newPage({ viewport: { width: 1360, height: 950 } });
+  const page = await browser.newPage({ viewport: { width: 1440, height: 810 } });
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   page.setDefaultTimeout(45_000);
   await page.goto(origin);
   assert.equal(await page.title(), '游戏制作平台 · Playable Studio');
-  await page.getByRole('heading', { name: '游戏制作平台', exact: true }).waitFor();
+  const captures = process.env.STUDIO_SCREENSHOTS;
+  async function capture(name) {
+    if (!captures) return;
+    await mkdir(captures, { recursive: true });
+    await page.screenshot({ path: join(captures, name + '.png') });
+  }
+  await page.getByRole('heading', { name: '游戏制作工作台', exact: true }).waitFor();
+  await capture('home');
   await page.getByRole('button', { name: '填入示例需求' }).click();
-  await page.getByRole('button', { name: '创建项目' }).click();
-  await page.getByRole('button', { name: '启动生产' }).click();
-
-  // The backend-first model review has no page yet. Simulate the human's explicit
-  // decision via its public API, then continue testing the existing scene UI.
+  await page.getByRole('button', { name: '生成项目规格' }).click();
+  await page.getByRole('heading', { name: '项目规格', exact: true }).waitFor();
   const projectId = page.url().split('/p/')[1].split('/')[0];
   const projectUrl = origin + '/api/projects/' + projectId;
-  let ready = false;
-  for (let i = 0; i < 400; i++) {
-    const current = await (await page.request.get(projectUrl)).json();
-    for (const asset of current.spec.assets) {
-      if (asset.match?.status === 'review') {
-        const decision = await page.request.post(projectUrl + '/matches', {
-          data: { assetKey: asset.id, newModel: true },
-        });
-        assert.ok(decision.ok());
-      }
-      if (asset.modelCandidate?.status === 'pending') {
-        const decision = await page.request.post(projectUrl + '/model-review', {
-          data: {
-            assetKey: asset.id,
-            version: asset.modelCandidate.version,
-            decision: 'approve',
-          },
-        });
-        assert.ok(decision.ok());
-      }
-    }
-    if (current.status === 'review') {
-      ready = true;
-      break;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 80));
+  const saved = async () => (await page.request.get(projectUrl)).json();
+  let current = await saved();
+  assert.equal(current.status, 'draft');
+  assert.ok(current.plannedAt && !current.scene);
+  assert.ok(!current.tasks.some((t) => ['art', 'scene'].includes(t.role) && t.status === 'running'));
+  await capture('overview');
+  const message = page.locator('#pc-text');
+  await message.fill('补充验收标准：镜头能看清炉门。');
+  for (const name of ['玩法规则', '资产清单', '场景要求', '验收标准']) {
+    await page.locator('#project-nav').getByRole('link', { name, exact: true }).click();
+    await page.getByRole('heading', { name, exact: true }).waitFor();
+    assert.equal(await message.inputValue(), '补充验收标准：镜头能看清炉门。');
   }
-  assert.ok(ready);
-  await page.reload();
-  const reviewScene = page.getByRole('link', { name: '检查美术场景' });
-  await reviewScene.click();
+  await page.getByRole('button', { name: '发送项目消息' }).click();
+  await page.waitForFunction(() => document.querySelector('#pc-text')?.value === '');
+  assert.ok((await saved()).spec.acceptance.some((v) => v.includes('镜头能看清炉门')));
+  await page.getByRole('button', { name: '编辑规格' }).click();
+  await page.locator('[data-spec-add]').click();
+  await page.locator('[data-field="line"]').last().fill('烤箱门的开合状态可辨认。');
+  await page.getByRole('button', { name: '开始制作', exact: true }).click();
+  assert.equal((await saved()).status, 'draft');
+  await page.getByRole('button', { name: '保存规格' }).click();
+  await page.getByText('烤箱门的开合状态可辨认。', { exact: true }).first().waitFor();
+  await page.getByRole('button', { name: '开始制作', exact: true }).click();
+  await page
+    .locator('#project-nav')
+    .getByRole('link', { name: /3D 模型制作/ })
+    .click();
+  await page.locator('#project-nav').getByRole('link', { name: '2D 概念图', exact: true }).click();
+  if (captures) {
+    const gallery = page.locator('.mw-gallery-image img');
+    await gallery.first().waitFor();
+    await gallery.evaluateAll((images) => Promise.all(images.map((im) => im.decode())));
+  }
+  await capture('models');
+  let sentRevision = false;
+  // Inspect readiness through the public API, and exercise every human decision in the UI.
+  for (let i = 0; i < 150; i++) {
+    current = await saved();
+    if (current.status === 'review') break;
+    const match = current.spec.assets.find((a) => a.match?.status === 'review');
+    const candidate = current.spec.assets.find((a) => a.modelCandidate?.status === 'pending');
+    if (match) {
+      await page.locator('#project-nav').getByRole('link', { name: '项目规格', exact: true }).click();
+      await page.locator('#project-nav').getByRole('link', { name: '资产清单', exact: true }).click();
+      await page.locator('[data-spec-new]').first().click();
+    } else if (candidate) {
+      if (!sentRevision) {
+        // Submit a model change while looking at the scene, through the same project chat.
+        await page.locator('#project-nav').getByRole('link', { name: /^地编/ }).click();
+        await page.getByLabel('消息对象').selectOption('model');
+        await page
+          .getByLabel('返修模型')
+          .selectOption(JSON.stringify([candidate.id, candidate.modelCandidate.version]));
+        await page.getByLabel('返修起点').selectOption('model');
+        await message.fill('调整模型造型，让主体边缘更加圆润。');
+        await page.getByRole('button', { name: '发送项目消息' }).click();
+        await page.waitForFunction(
+          async ({ endpoint, asset, version }) => {
+            const p = await (await fetch(endpoint)).json();
+            const c = p.spec.assets.find((a) => a.id === asset)?.modelCandidate;
+            return c && (c.version !== version || c.status === 'revision_requested');
+          },
+          { endpoint: projectUrl, asset: candidate.id, version: candidate.modelCandidate.version },
+        );
+        sentRevision = true;
+        continue;
+      }
+      const reviewPath = '#/p/' + projectId + '/models/review/' + encodeURIComponent(candidate.id);
+      await page.goto(origin + '/' + reviewPath);
+      await page.getByRole('button', { name: '采用模型', exact: true }).click();
+      await page.waitForFunction(
+        async ({ endpoint, asset }) => {
+          const data = await (await fetch(endpoint)).json();
+          return data.spec.assets.find((a) => a.id === asset)?.modelCandidate?.status !== 'pending';
+        },
+        { endpoint: projectUrl, asset: candidate.id },
+      );
+    } else {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  }
+  assert.ok(sentRevision, '项目对话应支持跨页提交模型返修');
+  assert.equal((await saved()).status, 'review');
+  await page.locator('#project-nav').getByRole('link', { name: /^地编/ }).click();
+  await page.getByRole('heading', { name: '场景工作台' }).waitFor();
   await page.getByText('三维预览 · 拖动旋转 / 滚轮缩放').waitFor();
+  await capture('scene');
   const object = page.getByLabel('场景物件');
   const ovenId = await object
     .locator('option')
@@ -97,7 +157,12 @@ try {
   assert.equal(project.witness.version, project.scene.version);
   assert.equal(project.witness.source, 'webgl');
   assert.deepEqual(errors, []);
-  console.log('通过：浏览器提交需求 → 并行生产 → 真实模型预览 → 保存调整 → 截图验收 → 下载场景。');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole('button', { name: '对话', exact: true }).click();
+  await message.waitFor({ state: 'visible' });
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+  await capture('mobile-chat');
+  console.log('通过：需求 → 规划草稿 → 四项规格与全局对话 → 模型审核 → 地编手调与截图验收 → 导出。');
 } finally {
   await browser?.close();
   await studio.close();

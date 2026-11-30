@@ -67,7 +67,8 @@ export function resolveMatch(repo, id, body) {
   return repo.change(id, (p) => {
     const t = getTask(p, 'match:' + body.assetKey),
       a = p.spec.assets.find((a) => a.id === body.assetKey);
-    if (t?.status !== 'blocked' || a?.match?.status !== 'review')
+    const draft = p.status === 'draft' && p.plannedAt;
+    if ((!draft && t?.status !== 'blocked') || a?.match?.status !== 'review')
       throw problem(409, '该对象没有待确认匹配。');
     if (body.newModel) a.match = { status: 'new', manual: true };
     else {
@@ -79,7 +80,11 @@ export function resolveMatch(repo, id, body) {
         throw problem(422, '候选与该模型的硬性要求不符。');
       a.match = { status: 'reuse', id: c.id, version: c.version, url: c.url, name: c.name, manual: true };
     }
-    log(p, 'decision', a.name + ' 的匹配结果已人工确认。', t.key);
+    log(p, 'decision', a.name + ' 的匹配结果已人工确认。', t?.key);
+    if (draft) {
+      p.spec.revision++;
+      return;
+    }
     finishTask(p, t);
     expand(p);
     recompute(p);

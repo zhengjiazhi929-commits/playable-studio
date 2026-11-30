@@ -42,9 +42,14 @@ export async function projectRoute(req, res, path, { repo, harness, env }) {
     }
     if (method === 'POST' || method === 'PATCH') {
       const input = await body(req);
+      if (method === 'PATCH' && op === 'spec') return json(res, await harness.workbench.edit(id, input));
       if (method === 'PATCH' && op === 'scene') return json(res, harness.manualScene(id, input));
       if (method === 'POST')
         switch (op) {
+          case 'plan':
+            return json(res, await harness.workbench.plan(id));
+          case 'conversation':
+            return json(res, await harness.conversation.send(id, input));
           case 'start':
             return json(res, harness.start(id));
           case 'retry':

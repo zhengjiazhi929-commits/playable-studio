@@ -13,6 +13,8 @@ import { engineEnvironment, selectProjectEngine } from '../capabilities/mcp/clie
 import { recordSceneProgress } from '../agents/level-design/progress.mjs';
 import { controlScene } from '../workflows/scene-control-handover.mjs';
 import { finishPause, initialNotes } from '../workflows/scene-control.mjs';
+import { ProjectWorkbench } from '../workflows/project-workbench.mjs';
+import { ProjectConversation } from '../workflows/project-conversation.mjs';
 import { SceneProduction } from '../workflows/scene-production.mjs';
 import { assetRow, done, getTask, pausedForTask, canClaimTask, ownsClaim, recompute, task } from './task-state.mjs';
 import { taskContext } from './context.mjs';
@@ -48,6 +50,8 @@ export class Harness {
       engine: Boolean(env.STUDIO_ENGINE_MCP_URL || env.STUDIO_COCOS_MCP_URL || env.STUDIO_UNITY_MCP_URL),
     };
     this.modelAgent = new ModelProductionAgent(repository, env, this.provider, this.pollMs);
+    this.workbench = new ProjectWorkbench(this);
+    this.conversation = new ProjectConversation(this);
     this.sceneProduction = new SceneProduction(repository, env, () => this.kick());
   }
 
@@ -115,10 +119,20 @@ export class Harness {
         throw problem(422, '公司模式需要上传公司参考图并填写风格包版本。');
       if (p.mode === 'connected' && !this.integration.model)
         throw problem(409, '公司模型网关未就绪。可先运行本地样例。');
+      if (this.workbench.planning.has(id)) throw problem(409, '规格正在整理，请等待规划完成。');
+      if (p.plannedAt && !p.spec.assets.length) throw problem(422, '开始制作前，请先在资产清单中添加至少一款模型。');
       p.tasks = [task('parse'), ...p.tasks.filter(t => t.op === 'feedback')];
       p.status = 'running';
-      recordSceneProgress(p, 'waiting-spec', '地编正在等待规划产出场景要求。');
-      log(p, 'run', '制作规划 Agent 开始处理需求。');
+      if (p.plannedAt) {
+        Object.assign(p.tasks[0], { status: 'done', finishedAt: p.plannedAt });
+        expand(p);
+        recompute(p);
+        recordSceneProgress(p, 'layout-queued', '已采用确认的规格，地编等待开始搭建。', { taskKey: 'layout' });
+        log(p, 'run', '已按规格 v' + p.spec.revision + ' 启动制作。');
+      } else {
+        recordSceneProgress(p, 'waiting-spec', '地编正在等待规划产出场景要求。');
+        log(p, 'run', '制作规划 Agent 开始处理需求。');
+      }
     });
     this.kick();
     return p;
@@ -332,13 +346,13 @@ export class Harness {
     this.kick();
     return p;
   }
-  reviewModel(id, input) {
-    const result = reviewModel(this.repo, id, input, this.env);
+  reviewModel(id, input, options) {
+    const result = reviewModel(this.repo, id, input, this.env, options);
     return this.wakeAfterModelChange(result);
   }
 
-  takeOverModel(id, input) {
-    const result = takeOverModel(this.repo, id, input, this.env);
+  takeOverModel(id, input, options) {
+    const result = takeOverModel(this.repo, id, input, this.env, options);
     return this.wakeAfterModelChange(result, () => this.releaseAssetRuns(id, input.assetKey));
   }
 

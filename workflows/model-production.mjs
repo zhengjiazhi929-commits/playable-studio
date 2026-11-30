@@ -25,7 +25,7 @@ function pendingReview(p, input) {
   return { row, candidate, review };
 }
 
-export function reviewModel(repo, id, input, env) {
+export function reviewModel(repo, id, input, env, { onCommit } = {}) {
   const snapshot = repo.get(id);
   const { row: initial } = pendingReview(snapshot, input);
   const expected = initial.productionRevision ?? 0;
@@ -96,6 +96,7 @@ export function reviewModel(repo, id, input, env) {
       );
     }
     recompute(p);
+    onCommit?.(p);
   });
   if (input.decision !== 'revise') return commit();
   const diagnosis = diagnoseRevision(repo, snapshot, initial, input, env);

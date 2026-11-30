@@ -1,3 +1,4 @@
+import { icon } from '../icons.js';
 import {
   $,
   html,
@@ -11,29 +12,32 @@ import {
   tokens,
   showDialog,
   closeDialog,
+  notice,
 } from '../ui.js';
 
 const example = {
   title: '烘焙厨房',
-  brief: '做一个烘焙厨房，柜台旁放一台烤箱，炉门可独立打开。场景采用暖色，镜头能看清烤箱和操作台。',
+  brief:
+    '做一个烘焙厨房试玩。玩家点击柜台取面团，放入烤箱，烤好后放到展示架。柜台在左，烤箱在右，炉门能单独打开。画面用暖色，镜头能看清炉门和操作台。',
 };
 export function creation(projects) {
   const rows = projects
     .map(
       (p) =>
-        `<a class="project-row" href="#/p/${id(p.id)}"><strong>${html(p.title)}</strong>${pill(p.status)}<time class="meta">${html(at(p.updatedAt))}</time><span class="arrow" aria-hidden="true">↗</span></a>`,
+        `<a class="home-project" href="#/p/${id(p.id)}/overview"><span class="project-folder">${icon('folder')}</span><span class="project-name"><strong>${html(p.title)}</strong><small>${html(at(p.updatedAt))}</small></span>${pill(p.status)}${icon('chev')}</a>`,
     )
     .join('');
-  return `<header class="page-head"><div><h1>游戏制作平台</h1><p class="sub">从策划需求单开始，制作 3D 资产与可编辑场景。</p></div></header>
-    <div class="create-grid"><section class="form-card"><h2>新建美术项目</h2><form id="create" class="form-stack">
-    <label class="field">项目名称<input name="title" type="text" required placeholder="例如：烘焙厨房" maxlength="120"></label>
-    <label class="field">策划需求单<textarea name="brief" required placeholder="描述场景、所需物件和摆放关系，也可以直接粘贴需求单。"></textarea></label>
-    <label class="field brief-upload">读取需求文件<input type="file" name="briefFile" accept=".docx,.md,.txt,text/plain,text/markdown,application/vnd.openxmlformats-officedocument.wordprocessingml.document"><span class="field-help">DOCX / TXT / MD</span></label>
-    <div class="field"><span id="mode-title">运行方式</span><div class="modes" role="radiogroup" aria-labelledby="mode-title"><label><input type="radio" name="mode" value="local" checked>本地样例</label><label><input type="radio" name="mode" value="connected">公司服务</label></div><p class="field-help" id="mode-help"></p></div>
-    <details class="disclosure" id="reference"><summary>项目风格与参考图</summary><div class="form-stack"><label class="field">风格版本<input name="styleVersion" type="text" placeholder="填写已确认的公司美术规范版本"></label><label class="field">补充风格规则<textarea name="styleRules" placeholder="可粘贴公司的配色、材质或造型规则" rows="2"></textarea></label><label class="field">风格参考图<input type="file" name="reference" accept="image/png,image/jpeg"><span class="field-help">支持 PNG 和 JPEG</span></label></div></details>
-    <p class="error-line" data-error role="alert" hidden></p><div><button class="btn" type="submit">创建项目</button></div></form></section>
-    <aside class="sample"><figure><img src="/assets/bakery-study.jpg" alt="橙色烤箱与木质操作台组成的烘焙厨房示意"><figcaption><h2>烘焙厨房 · 需求示例</h2><p>概念图展示厨房的预期氛围。填入需求可试跑模型复用与场景搭建。</p><button type="button" class="ghost" id="sample">填入示例需求 ↗</button></figcaption></figure></aside></div>
-    <section class="recent"><div class="section-head"><h2>最近项目</h2><span class="count">${projects.length} 个项目</span></div><div class="project-list">${rows || '<p class="empty">创建的项目会出现在这里。</p>'}</div></section>`;
+  return `<div class="home-page"><header class="home-intro"><h1>游戏制作工作台</h1><p>从一份游戏需求开始，和团队一起制作 3D 模型与场景。</p></header>
+    <div class="home-new"><form id="create" class="create-composer">
+      <label class="compose-title" for="brief-text">想做一个什么游戏？</label>
+      <textarea id="brief-text" name="brief" required placeholder="描述玩家要做什么、场景里有什么，或粘贴一份策划需求单…" rows="5"></textarea>
+      <div class="compose-tools"><label class="attach-brief">${icon('file')}导入需求单<input type="file" name="briefFile" accept=".docx,.md,.txt,text/plain,text/markdown"></label><span id="brief-filename"></span></div>
+      <div class="project-options"><label>项目名称<input type="text" name="title" maxlength="120" placeholder="可选，默认从需求提取"></label><label>目标引擎<select name="engine"><option value="cocos">Cocos Creator</option><option value="unity">Unity</option></select></label></div>
+      <details id="reference" class="home-settings"><summary>运行方式与风格参考</summary><div class="form-stack"><div class="modes" role="radiogroup" aria-label="运行方式"><label><input type="radio" name="mode" value="local" checked>本地样例</label><label><input type="radio" name="mode" value="connected">公司服务</label></div><p class="field-help" id="mode-help"></p>
+      <label class="field">风格版本<input name="styleVersion" type="text" placeholder="例如，公司美术规范版本"></label><label class="field">补充风格规则<textarea name="styleRules" rows="2"></textarea></label><label class="field">风格参考图<input type="file" name="reference" accept="image/png,image/jpeg"></label></div></details>
+      <p class="error-line" data-error role="alert" hidden></p><footer><small>先核对项目规格，再开始制作</small><button type="submit" class="btn">生成项目规格 ${icon('arrow')}</button></footer></form>
+      <aside class="home-example"><img src="/assets/bakery-study.jpg" alt="暖色烘焙厨房里的烤箱与操作台"><div><small>需求示例</small><h2>烘焙厨房</h2><p>从取面团、烘烤到上架，用一间小厨房走一遍制作流程。</p><button type="button" id="sample">填入示例需求 ${icon('arrow')}</button></div></aside></div>
+      <section class="home-recent"><header><h2>继续已有项目</h2><span>${projects.length} 个项目</span></header>${rows || '<div class="home-empty">还没有项目。提交上面的需求后，可以在这里继续。</div>'}</section></div>`;
 }
 export function wireCreation(status, onCreated) {
   const form = $('#create');
@@ -58,6 +62,7 @@ export function wireCreation(status, onCreated) {
         : await file.text();
       if (form.elements.briefFile.files[0] !== file) return;
       form.elements.brief.value = content;
+      $('#brief-filename').textContent = file.name;
       if (!form.elements.title.value.trim())
         form.elements.title.value = file.name.replace(/\.(docx|md|txt)$/i, '');
     } catch (err) {
@@ -76,10 +81,19 @@ export function wireCreation(status, onCreated) {
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const submit = $('button[type=submit]', form);
+    if (submit.disabled) return;
     submit.disabled = true;
+    submit.textContent = '正在生成规格…';
     try {
       const data = {
-        title: form.elements.title.value.trim(),
+        title:
+          form.elements.title.value.trim() ||
+          form.elements.brief.value
+            .trim()
+            .split(/[。！？\n]/u)[0]
+            .slice(0, 24) ||
+          '新项目',
+        engine: form.elements.engine.value,
         brief: form.elements.brief.value.trim(),
         mode: form.elements.mode.value,
       };
@@ -90,11 +104,18 @@ export function wireCreation(status, onCreated) {
       const file = form.elements.reference.files[0];
       if (file) data.reference = await readFile(file);
       const created = await api('/api/projects', 'POST', data);
+      try {
+        await api('/api/projects/' + id(created.id) + '/plan', 'POST', {});
+      } catch (err) {
+        // The project already exists. Open the draft so a retry keeps the same ID.
+        notice('项目已保存，规格生成失败：' + err.message, true);
+      }
       await onCreated(created);
     } catch (err) {
       errorBox(form, err.message);
     } finally {
       submit.disabled = false;
+      submit.textContent = '生成项目规格';
     }
   });
 }

@@ -35,6 +35,15 @@ export function revisionStart(input, asset) {
   };
   const named = stages.find((stage) => stageReply[stage].includes(reply));
   if (named) return selectedStage(named, asset);
+  // An artist can answer the clarification and describe the fix in the same message.
+  const declared = new Set();
+  for (const clause of clauses) {
+    const choice = /^(?:问题(?:最早)?(?:出现)?在|返修起点(?:是|为)|(?:请)?从)\s*(.+?)(?:阶段)?\s*(?:开始(?:返修|返工|重做)?|返修|返工|重做)?$/.exec(clause.trim().toLowerCase());
+    const stage = choice && stages.find(key => stageReply[key].includes(choice[1].trim()));
+    if (stage) declared.add(stage);
+  }
+  if (declared.size > 1) throw clarify('请指定这次返修最先要修改的一个阶段。');
+  if (declared.size === 1) return selectedStage([...declared][0], asset);
   const instruction = /重做|重画|重绘|重拆|修改|修正|修复|调整|重建|重新|优化|改成|换成|改为|换为/;
   const targets = {
     concept: /概念图|原画|2\s*d\s*图/i,

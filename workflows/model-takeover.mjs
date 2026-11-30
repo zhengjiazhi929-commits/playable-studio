@@ -7,7 +7,7 @@ import { imageUpload } from '../storage/files.mjs';
 const stages = ['brief', 'concept', 'segment', 'model', 'import', 'review'];
 const revision = asset => asset.productionRevision ?? 0;
 
-function checkedAsset(project, input) {
+function checkedAsset(project, input, candidateVersion) {
   const asset = project.spec.assets.find(row => row.id === input.assetKey);
   if (asset?.match?.status !== 'new' || !getTask(project, 'brief:' + asset.id))
     throw problem(409, '该资产没有可接手的新模型制作任务。');
@@ -15,7 +15,12 @@ function checkedAsset(project, input) {
     throw problem(400, '请提供当前资产的制作版本 expectedRevision。');
   if (input.expectedRevision !== revision(asset))
     throw problem(409, '这款资产已有新操作，请重新读取后再提交。');
-  if (input.action === 'pause' ? asset.productionPaused : !asset.productionPaused)
+  if (candidateVersion !== undefined) {
+    const candidate = asset.modelCandidate;
+    if (input.action !== 'revise' || candidate?.version !== candidateVersion ||
+        !['pending', 'approved', 'adopted'].includes(candidate.status))
+      throw problem(409, '所选模型版本已更新，请重新选择。');
+  } else if (input.action === 'pause' ? asset.productionPaused : !asset.productionPaused)
     throw problem(409, input.action === 'pause' ? '这款资产已经暂停。' : '请先暂停这款资产。');
   return asset;
 }
@@ -135,24 +140,30 @@ function revise(project, asset, input, diagnosis) {
     target.key, { feedback: input.feedback.trim(), diagnosis });
 }
 
-export function takeOverModel(repo, id, input, env) {
+export function takeOverModel(repo, id, input, env, { candidateVersion, onCommit } = {}) {
   if (!['pause', 'resume', 'adopt', 'revise'].includes(input.action))
     throw problem(422, '未知的模型制作操作。');
   const commit = diagnosis => repo.change(id, project => {
-    const asset = checkedAsset(project, input);
+    const asset = checkedAsset(project, input, candidateVersion);
     switch (input.action) {
       case 'pause': pause(project, asset); break;
       case 'resume': log(project, 'manual', asset.name + ' 继续制作。'); break;
       case 'adopt': adopt(repo, project, asset, input); break;
-      case 'revise': revise(project, asset, input, diagnosis); break;
+      case 'revise':
+        // Explicit candidate feedback can take over and reopen this exact version
+        // in one transaction. Failed diagnosis or stale input leaves it running.
+        if (!asset.productionPaused) pause(project, asset);
+        revise(project, asset, input, diagnosis);
+        break;
     }
     asset.productionRevision = revision(asset) + 1;
     asset.productionPaused = input.action === 'pause';
     recompute(project);
+    onCommit?.(project);
   });
   if (input.action !== 'revise') return commit();
   const snapshot = repo.get(id);
-  const asset = checkedAsset(snapshot, input);
+  const asset = checkedAsset(snapshot, input, candidateVersion);
   const reviewed = asset.modelCandidate?.status === 'pending' ? asset : { ...asset, modelCandidate: null };
   const diagnosis = diagnoseRevision(repo, snapshot, reviewed, input, env);
   return diagnosis instanceof Promise ? diagnosis.then(commit) : commit(diagnosis);

@@ -1,179 +1,368 @@
-import { $, api, html, id, notice } from './ui.js';
+import { $, api, html, id, notice, pill, showDialog } from './ui.js';
+import { icon } from './icons.js';
 import { creation, wireCreation, libraryShell, wireLibrary } from './pages/forms.js';
-import { projectHTML, wireProject, tabs } from './pages/project.js';
+import { projectHTML, wireProject } from './pages/project.js';
+import { specHTML, wireSpec, pendingSpecTab } from './pages/spec-workbench.js';
+import { chatHTML, chatModelState, wireChat } from './pages/conversation.js';
+import { modelHTML, wireModels } from './pages/models.js';
+import { sceneHTML, wireScene } from './pages/scene-workbench.js';
 
-const main = $('#main-content');
-let services = { integrations: {} },
-  projects = [],
+const main = $('#main-content'),
+  frame = $('#studio-frame'),
+  nav = $('#project-nav'),
+  chat = $('#chat-pane');
+const sections = {
+  overview: '项目规格',
+  rules: '玩法规则',
+  assets: '资产清单',
+  layout: '场景要求',
+  acceptance: '验收标准',
+  models: '3D 模型制作',
+  scene: '地编',
+  flow: '生产流程',
+  logs: '运行记录',
+};
+const specSections = new Set(['overview', 'rules', 'assets', 'layout', 'acceptance']);
+let services = {},
+  project,
+  contentUI,
+  chatUI,
+  chatId,
+  chatKey,
+  poll,
   sequence = 0,
-  current = null,
-  projectUI = null,
-  polling = 0,
-  activeProject = null,
-  activeTab = null,
-  mutation = 0;
+  revision = 0,
+  routeTab,
+  viewKey;
+
 function parts() {
-  return (location.hash.slice(1) || '/')
+  return location.hash
+    .slice(1)
     .split('/')
     .filter(Boolean)
-    .map((p) => {
+    .map((v) => {
       try {
-        return decodeURIComponent(p);
+        return decodeURIComponent(v);
       } catch {
-        return p;
+        return v;
       }
     });
 }
-function nav(list, idActive = '') {
-  projects = list;
-  const library = parts()[0] === 'library';
-  for (const [name, state] of [
-    ['projects', !library],
-    ['library', library],
-  ]) {
-    const a = $('#nav-' + name);
-    if (state) a.setAttribute('aria-current', 'page');
-    else a.removeAttribute('aria-current');
-  }
-  $('#side-projects').innerHTML = projects.length
-    ? '<span>最近项目</span>' +
-      projects
-        .slice(0, 8)
-        .map(
-          (p) =>
-            `<a href="#/p/${id(p.id)}" ${p.id === idActive ? 'aria-current="page"' : ''}>${html(p.title)}</a>`,
-        )
-        .join('')
+function menuLink(href, key, text, active, extra = '') {
+  return `<a href="${href}" ${active ? 'aria-current="page"' : ''}>${icon(key)}<span>${html(text)}</span>${extra}</a>`;
+}
+function serviceInfo() {
+  const labels = { model: '模型网关', art: '美术服务', embedding: '向量检索' };
+  const rows = Object.entries(labels).map(([k, v]) => [
+    v,
+    k === 'embedding'
+      ? services.embeddingBackend || '本地'
+      : services.integrations?.[k]
+        ? '已配置'
+        : '未配置',
+  ]);
+  for (const engine of ['cocos', 'unity'])
+    rows.push([
+      engine === 'cocos' ? 'Cocos Creator' : 'Unity',
+      services.editors?.[engine]?.configured || services.editors?.[engine] === true ? '已配置' : '未配置',
+    ]);
+  showDialog(
+    '服务连接',
+    '<dl class="connection-list">' +
+      rows.map(([k, v]) => `<div><dt>${k}</dt><dd>${html(v)}</dd></div>`).join('') +
+      '</dl>',
+  );
+}
+function navHTML(p, tab, page) {
+  if (!p)
+    return `<h2>工作区</h2><nav>${menuLink('#/', 'folder', '项目首页', page !== 'library')}${menuLink('#/library', 'cube', '资产目录', page === 'library')}</nav><footer><button data-services>${icon('link')}服务连接</button></footer>`;
+  const base = '#/p/' + id(p.id) + '/';
+  const link = (t, i, tail = '') => menuLink(base + t, i, sections[t], tab === t, tail);
+  const stage = (role) => {
+    const tasks = (p.tasks || []).filter((t) => t.role === role);
+    if (p.status === 'draft' || !tasks.length) return '未开始';
+    if (tasks.some((t) => ['failed', 'blocked'].includes(t.status))) return '待处理';
+    if (tasks.every((t) => ['skipped', 'done'].includes(t.status))) return '已完成';
+    return tasks.every((t) => ['waiting', 'queued'].includes(t.status)) ? '待执行' : '进行中';
+  };
+  const specNav = specSections.has(tab)
+    ? '<div class="nav-sub">' +
+      link('rules', 'rules') +
+      link('assets', 'cube') +
+      link('layout', 'scene') +
+      link('acceptance', 'checklist') +
+      '</div>'
     : '';
+  let productionNav = link('models', 'cube', '<small>' + stage('art') + '</small>');
+  if (tab === 'models') {
+    const selected = parts()[3] || 'brief';
+    const steps = [
+      ['brief', '美术描述', 'file'],
+      ['concept', '2D 概念图', 'grid'],
+      ['segment', '组件拆分', 'scene'],
+      ['model', '3D 模型', 'cube'],
+      ['import', '引擎与材质', 'link'],
+      ['review', '美术验收', 'checklist'],
+    ];
+    productionNav +=
+      '<div class="nav-sub">' +
+      steps.map(([key, name, i]) => menuLink(base + 'models/' + key, i, name, key === selected)).join('') +
+      '</div>';
+  }
+  productionNav += link('scene', 'scene', '<small>' + stage('scene') + '</small>');
+  if (tab === 'scene')
+    productionNav +=
+      '<div class="nav-sub">' +
+      menuLink(base + 'scene', 'scene', '场景工作台', true) +
+      '<button type="button" data-nav-versions>' +
+      icon('file') +
+      '场景版本</button></div>';
+  return `<h2>项目内容</h2><nav>${link('overview', 'folder')}${specNav}<h3>制作进度</h3>${productionNav}<h3>项目记录</h3>${link('flow', 'grid')}${link('logs', 'file')}</nav><footer>${menuLink('#/library', 'cube', '资产目录', false)}<button data-services>${icon('link')}服务连接</button></footer>`;
 }
-function breadcrumb(label = '') {
-  $('#crumb').innerHTML = label
-    ? '<a href="#/">工作区</a><i aria-hidden="true">/</i><span>' + html(label) + '</span>'
-    : '<span>工作区</span><i aria-hidden="true">/</i><span>游戏制作平台</span>';
+function header(p, page) {
+  $('#crumb').innerHTML = p
+    ? `<a href="#/">项目</a><i>/</i><b>${html(p.title)}</b>`
+    : '<b>' + (page === 'library' ? '资产目录' : '工作区') + '</b>';
+  const actions = $('#header-actions');
+  if (!p) {
+    actions.innerHTML = '';
+    delete actions.dataset.state;
+    return;
+  }
+  const ready = Boolean(p.plannedAt || p.spec?.revision);
+  const blocked = ready && !p.spec.assets.length;
+  const headerKey = [p.id, p.status, ready, blocked, routeTab === 'scene'].join('/');
+  if (actions.dataset.state === headerKey) return;
+  actions.dataset.state = headerKey;
+  const status = p.status === 'draft' && ready ? '<span class="phase-dot">规格核对</span>' : pill(p.status);
+  const op = p.status === 'draft' ? (ready ? 'start' : 'plan') : null;
+  actions.innerHTML =
+    status +
+    (op
+      ? `<button class="btn header-start" data-op="${op}" ${blocked ? 'disabled title="请先在资产清单中添加需要制作的模型"' : ''}>${op === 'start' ? '开始制作' : '生成项目规格'} ${icon('arrow')}</button>`
+      : p.status === 'complete' && routeTab !== 'scene'
+        ? `<a class="btn" href="/api/projects/${id(p.id)}/export" download>下载美术包</a>`
+        : '');
 }
-function showServices() {
-  const map = { model: '模型网关', art: '美术服务', engine: '引擎连接' };
-  $('#services').innerHTML =
-    Object.entries(map)
-      .map(([k, n]) => '<div>' + n + '　' + (services.integrations?.[k] ? '已配置' : '未配置') + '</div>')
-      .join('') +
-    '<div>检索　' +
-    html(services.embeddingBackend || (services.integrations?.embedding ? '已配置' : '本地')) +
-    '</div>';
+function layout(p, tab, page) {
+  frame.classList.toggle('in-project', Boolean(p));
+  document.body.classList.toggle('has-project', Boolean(p));
+  chat.hidden = !p;
+  $('#chat-toggle').hidden = !p;
+  $('#nav-toggle').hidden = false;
+  const markup = navHTML(p, tab, page);
+  if (nav.dataset.source !== markup) {
+    nav.innerHTML = markup;
+    nav.dataset.source = markup;
+  }
+  header(p, page);
 }
-function dispose() {
-  clearTimeout(polling);
-  projectUI?.destroy();
-  projectUI = null;
+function renderChat(p) {
+  const key = JSON.stringify([
+    p.conversation,
+    p.status,
+    p.spec?.revision,
+    p.brief,
+    chatModelState(p),
+    p.scene?.version,
+    p.scene?.objects?.map((o) => [o.id, o.name]),
+  ]);
+  if (chatId === p.id && key === chatKey) return;
+  const editor = chatId === p.id && document.activeElement?.id === 'pc-text' ? document.activeElement : null;
+  const selection = editor ? [editor.selectionStart, editor.selectionEnd] : null;
+  chatUI?.destroy?.();
+  chat.innerHTML = chatHTML(p);
+  chatId = p.id;
+  chatKey = key;
+  chatUI = wireChat(p, async () => {
+    if (parts()[1] === p.id) await fetchLatest(sequence);
+  });
+  if (selection) {
+    const box = chat.querySelector('#pc-text');
+    box?.focus({ preventScroll: true });
+    box?.setSelectionRange(...selection);
+  }
+}
+function localViewKey(p, tab) {
+  // A chat note should never reset a camera or dismiss an open comparison.
+  const { conversation, updatedAt, events, ...rest } = p;
+  return JSON.stringify(tab === 'logs' ? [rest, events] : rest);
+}
+function render(p, token, carry, force = false) {
+  if (token !== sequence) return;
+  project = p;
+  const tab = routeTab,
+    key = localViewKey(p, tab);
+  layout(p, tab, 'p');
+  renderChat(p);
+  if (force || key !== viewKey) {
+    if (
+      !force &&
+      (contentUI?.dirty?.() ||
+        $('#viewer').open ||
+        (main.contains(document.activeElement) &&
+          document.activeElement.matches('input,textarea,select,[contenteditable=true]')))
+    )
+      return;
+    const restore = carry ?? contentUI?.snapshot?.();
+    const scroll = main.scrollTop;
+    contentUI?.destroy?.();
+    viewKey = key;
+    const refresh = async (unused, state) => {
+      if (token === sequence) await fetchLatest(token, state, true);
+    };
+    const state = { stage: parts()[3], assetId: parts()[4], ...restore };
+    if (specSections.has(tab)) {
+      main.innerHTML = specHTML(p, tab);
+      contentUI = wireSpec(p, tab, refresh);
+    } else if (tab === 'models') {
+      main.innerHTML = modelHTML(p, state);
+      contentUI = wireModels(p, refresh, state);
+    } else if (tab === 'scene') {
+      main.innerHTML = sceneHTML(p, services);
+      contentUI = wireScene(p, services, refresh, restore);
+    } else {
+      main.innerHTML = projectHTML(p, tab);
+      contentUI = wireProject(p, refresh);
+    }
+    main.scrollTop = scroll;
+  }
+}
+async function fetchLatest(token, carry, force = false) {
+  if (token !== sequence || !project) return;
+  const guard = ++revision;
+  const data = await api('/api/projects/' + id(project.id));
+  if (guard === revision && token === sequence) render(data, token, carry, force);
 }
 function schedule(token) {
-  clearTimeout(polling);
-  if (!current || current.status !== 'running' || activeProject !== current.id) return;
-  polling = setTimeout(async () => {
-    const before = mutation;
-    try {
-      const p = await api('/api/projects/' + id(activeProject));
-      if (sequence !== token || before !== mutation) return;
-      const editing =
-        projectUI?.dirty() ||
-        $('#viewer').open ||
-        (activeTab === 'scene' && document.activeElement?.matches('#transform input, #transform select'));
-      const sameScene =
-        activeTab === 'scene' &&
-        current.status === p.status &&
-        JSON.stringify(current.scene) === JSON.stringify(p.scene);
-      if (!editing && !sameScene && JSON.stringify(current) !== JSON.stringify(p)) paint(p, activeTab, token);
-      else schedule(token);
-    } catch (err) {
-      if (sequence === token) {
-        notice(err.message, true);
-        schedule(token);
+  clearTimeout(poll);
+  poll = setTimeout(
+    async () => {
+      if (token !== sequence || !project) return;
+      try {
+        await fetchLatest(token);
+      } catch (e) {
+        if (token === sequence) notice(e.message, true);
       }
-    }
-  }, 950);
-}
-function paint(p, tab, token, restore) {
-  if (sequence !== token) return;
-  dispose();
-  current = p;
-  activeProject = p.id;
-  activeTab = tab;
-  nav([p, ...projects.filter((x) => x.id !== p.id)], p.id);
-  breadcrumb(p.title);
-  document.title = p.title + ' · Playable Studio';
-  main.innerHTML = projectHTML(p, tab, services);
-  projectUI = wireProject(
-    p,
-    tab,
-    services,
-    async (updated, carry) => {
-      if (sequence !== token) return;
-      ++mutation;
-      if (!updated?.id) updated = await api('/api/projects/' + id(p.id));
-      if (sequence === token) paint(updated, tab, token, carry);
+      if (token === sequence) schedule(token);
     },
-    restore,
+    project?.status === 'running' ? 1000 : 3000,
   );
-  schedule(token);
+}
+function drawers(which = '') {
+  for (const name of ['nav', 'chat']) {
+    const open = name === which;
+    document.body.classList.toggle(name + '-open', open);
+    $('#' + name + '-toggle').setAttribute('aria-expanded', String(open));
+  }
 }
 async function route() {
   const token = ++sequence;
-  dispose();
-  activeProject = null;
-  activeTab = null;
-  current = null;
+  clearTimeout(poll);
+  contentUI?.destroy?.();
+  contentUI = null;
+  viewKey = null;
+  const [page, key, target] = parts();
+  project = null;
+  if (page !== 'p' || key !== chatId) {
+    chatUI?.destroy?.();
+    chatUI = null;
+    chatKey = chatId = null;
+    chat.innerHTML = '';
+  }
+  drawers();
   if ($('#viewer').open) $('#viewer').close();
-  const [page, key, requestedTab] = parts();
-  main.innerHTML = '<div class="busy">正在读取工作区…</div>';
-  document.title = '游戏制作平台 · Playable Studio';
-  breadcrumb();
-  nav(projects);
+  main.scrollTop = 0;
+  main.innerHTML = '<div class="busy">正在读取工作台…</div>';
   try {
-    const listPromise = api('/api/projects');
-    const dataPromise = page === 'p' && key ? api('/api/projects/' + id(key)) : Promise.resolve(null);
-    const [list, data] = await Promise.all([listPromise, dataPromise]);
-    if (token !== sequence) return;
-    nav(list.projects || [], key);
-    if (page === 'p' && data) paint(data, Object.hasOwn(tabs, requestedTab) ? requestedTab : 'flow', token);
-    else if (page === 'library') {
-      breadcrumb('资产目录');
-      document.title = '资产目录 · Playable Studio';
-      main.innerHTML = libraryShell();
-      wireLibrary(() => sequence === token);
+    if (page === 'p' && key) {
+      routeTab = Object.hasOwn(sections, target) ? target : 'overview';
+      const p = await api('/api/projects/' + id(key));
+      if (sequence !== token) return;
+      document.title = sections[routeTab] + ' · ' + p.title + ' · Playable Studio';
+      render(p, token, null, true);
+      schedule(token);
     } else {
-      main.innerHTML = creation(projects, services);
-      wireCreation(services, async (p) => {
-        location.hash = '/p/' + id(p.id) + '/flow';
+      layout(null, null, page);
+      document.title = (page === 'library' ? '资产目录' : '游戏制作平台') + ' · Playable Studio';
+      if (page === 'library') {
+        main.innerHTML = libraryShell();
+        wireLibrary(() => sequence === token);
+        return;
+      }
+      const { projects } = await api('/api/projects');
+      if (sequence !== token) return;
+      main.innerHTML = creation(projects);
+      wireCreation(services, (p) => {
+        if (sequence === token) location.hash = '/p/' + id(p.id) + '/overview';
       });
     }
-  } catch (err) {
-    if (token !== sequence) return;
-    main.innerHTML = `<section class="panel"><h2>工作区读取失败</h2><p class="error-line">${html(err.message)}</p><button class="outline" id="reload">重新读取</button></section>`;
+  } catch (e) {
+    if (sequence !== token) return;
+    main.innerHTML =
+      '<section class="panel"><h2>工作区读取失败</h2><p class="error-line">' +
+      html(e.message) +
+      '</p><button class="outline" id="reload">重新读取</button> <a href="#/">返回首页</a></section>';
     $('#reload').onclick = route;
   }
 }
-$('#close-dialog').onclick = () => $('#viewer').close();
-$('#viewer').addEventListener('click', (event) => {
-  if (event.target === $('#viewer')) {
-    const rect = event.target.getBoundingClientRect();
-    if (
-      event.clientX < rect.left ||
-      event.clientX > rect.right ||
-      event.clientY < rect.top ||
-      event.clientY > rect.bottom
-    )
-      event.target.close();
+$('#studio-logo').innerHTML = icon('cube');
+nav.addEventListener('click', (e) => {
+  if (e.target.closest('[data-services]')) serviceInfo();
+  if (e.target.closest('[data-nav-versions]')) {
+    drawers();
+    contentUI?.versions?.();
+  }
+  if (e.target.closest('a')) drawers();
+});
+$('#header-actions').addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-op]');
+  if (!b || !project || b.disabled) return;
+  const pid = project.id,
+    op = b.dataset.op,
+    token = sequence;
+  if (op === 'start') {
+    const pending = pendingSpecTab(pid);
+    if (pending) {
+      if (routeTab !== pending) location.hash = '/p/' + id(pid) + '/' + pending;
+      notice('请先保存或取消正在编辑的规格，再开始制作。', true);
+      return;
+    }
+  }
+  b.disabled = true;
+  try {
+    await api('/api/projects/' + id(pid) + '/' + op, 'POST', {});
+    if (token === sequence) {
+      await fetchLatest(token, null, true);
+      notice(op === 'start' ? '已开始制作，可分别查看模型和地编进度。' : '项目规格已生成。');
+    }
+  } catch (err) {
+    notice(err.message, true);
+  } finally {
+    b.disabled = false;
   }
 });
-window.addEventListener('hashchange', route);
-document.querySelector('.skip').addEventListener('click', (event) => {
-  event.preventDefault();
-  main.focus();
+for (const name of ['chat', 'nav'])
+  $('#' + name + '-toggle').onclick = () =>
+    drawers(document.body.classList.contains(name + '-open') ? '' : name);
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') drawers();
 });
+$('#close-dialog').onclick = () => $('#viewer').close();
+$('#viewer').addEventListener('click', (e) => {
+  if (e.target !== $('#viewer')) return;
+  const r = e.target.getBoundingClientRect();
+  if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom)
+    e.target.close();
+});
+$('.skip').onclick = (e) => {
+  e.preventDefault();
+  main.focus();
+};
+window.addEventListener('hashchange', route);
 try {
   services = await api('/api/status');
-} catch (err) {
-  notice(err.message, true);
+} catch (e) {
+  notice(e.message, true);
 }
-showServices();
 route();
