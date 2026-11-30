@@ -80,7 +80,7 @@ function serviceInfo() {
       rows.map(([k, v]) => `<div><dt>${k}</dt><dd>${html(v)}</dd></div>`).join('') +
       '</dl>' +
       (engines.some((engine) => editorConnection(services, engine).connected === false)
-        ? '<p>地编时打开目标工程并启动地编桥即可。团队可以在工程模板中预装地编桥。</p>'
+        ? '<p>打开带桥接插件的目标工程，等编辑器加载完成后再查看连接状态。</p>'
         : ''),
   );
 }

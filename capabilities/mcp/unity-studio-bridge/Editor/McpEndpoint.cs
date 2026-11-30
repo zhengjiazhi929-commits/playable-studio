@@ -99,7 +99,7 @@ namespace PlayableStudio.Editor
                     case "initialize":
                         rpc["result"] = new JObject {
                             ["protocolVersion"] = "2025-03-26", ["capabilities"] = new JObject { ["tools"] = new JObject() },
-                            ["serverInfo"] = new JObject { ["name"] = "unity-studio-bridge", ["version"] = "1.0.0" }
+                            ["serverInfo"] = new JObject { ["name"] = "unity-studio-bridge", ["version"] = "1.1.0" }
                         };
                         break;
                     case "tools/list":

@@ -103,7 +103,7 @@ export async function connectEngine(environment, requiredTools, optionalTools = 
       if (error.status) throw error;
       if (method === 'initialize' && environment.STUDIO_REQUIRE_BUNDLED_BRIDGE) {
         const editor = environment.STUDIO_EXPECTED_ENGINE === 'unity' ? 'Unity' : 'Cocos Creator';
-        throw problem(409, '尚未连接 ' + editor + '。请打开目标工程，启动编辑器桥后重试。', 'EDITOR_OFFLINE');
+        throw problem(409, '尚未连接 ' + editor + '。请打开带桥接插件的目标工程，等编辑器加载完成后重试。', 'EDITOR_OFFLINE');
       }
       throw problem(502, UNREACHABLE);
     }

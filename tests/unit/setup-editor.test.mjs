@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { installBridge } from '../../scripts/setup-editor.mjs';
@@ -47,4 +47,19 @@ test('rejects an unsupported project and avoids writes through a linked extensio
   await writeFile(manifest, '{"creator":{"version":"3.8.7"}}');
   await assert.rejects(installBridge('cocos', root), /实际目录/);
   assert.deepEqual(await readdir(elsewhere), []);
+});
+
+test('upgrading a manual-start bridge keeps local customizations in an unscanned backup', async t => {
+  const root = await project(t);
+  await writeFile(join(root, 'package.json'), '{"creator":{"version":"3.8.8"}}');
+  const target = join(root, 'extensions', 'studio-scene-bridge');
+  await mkdir(target, { recursive: true });
+  await writeFile(join(target, 'package.json'), '{"name":"studio-scene-bridge","version":"1.0.0"}');
+  await writeFile(join(target, 'main.cjs'), 'team changes');
+  await assert.rejects(installBridge('cocos', root), /--upgrade/);
+  const { backup } = await installBridge('cocos', root, '--upgrade');
+  assert.ok(backup.startsWith(join(await realpath(root), '.playable-studio-backup-')));
+  assert.equal(await readFile(join(backup, 'main.cjs'), 'utf8'), 'team changes');
+  assert.equal(JSON.parse(await readFile(join(target, 'package.json'))).version, '1.1.0');
+  assert.equal((await installBridge('cocos', root, '--upgrade')).installed, false);
 });

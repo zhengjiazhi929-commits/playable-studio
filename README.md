@@ -140,15 +140,18 @@ npm start
 
 ### 连接编辑器
 
-本地工作台会检测同一台电脑上的 Cocos（4396 端口）和 Unity（4397 端口）。桥接插件可以随团队工程或模板分发。平台导出的 Cocos 工程已包含插件。接入已有工程时，工程维护者在工作台仓库根目录选择一条命令运行，然后将生成的插件目录提交到游戏工程：
+本地工作台会检测同一台电脑上的 Cocos（4396 端口）和 Unity（4397 端口）。平台导出的 Cocos 工程已包含插件。给团队准备已有工程或工程模板时，维护者先拉取工作台仓库的最新代码，再在工作台仓库根目录选一条命令运行：
 
 ```sh
-npm run setup:editor -- cocos "/path/to/CocosProject"
-npm run setup:editor -- unity "/path/to/UnityProject"
+npm run setup:editor -- cocos "/path/to/CocosProject" --upgrade
+npm run setup:editor -- unity "/path/to/UnityProject" --upgrade
 ```
 
-- **Cocos Creator 3.8** 使用工程内的 `extensions/studio-scene-bridge/`。打开并保存目标场景，在扩展管理器启用插件后，选择「扩展 → 启动美术地编 MCP」。
-- **Unity 6** 使用工程内的 `Packages/com.playablestudio.scene-bridge/`。打开工程，将目标场景保存到 `Assets`，选择 **Tools → Playable Studio → Start Unity Bridge**。[Unity 桥说明](./capabilities/mcp/unity-studio-bridge/README.md)
+在**游戏工程的仓库**中提交并推送生成的目录。Cocos Creator 3.8 提交 `extensions/studio-scene-bridge/`，Unity 6 提交 `Packages/com.playablestudio.scene-bridge/`。使用模板的团队也可以直接把插件提交到模板仓库。[Unity 桥说明](./capabilities/mcp/unity-studio-bridge/README.md)
+
+已有 1.0.0 版插件时，命令会把整个旧插件移到游戏工程根目录下的 `.playable-studio-backup-*/`，并打印备份路径。如有团队定制，提交前可从备份逐项合入。提交时只选择对应的插件目录。
+
+团队成员拉取工程、用对应编辑器打开，等插件加载后即可在工作台查看连接状态。同步前请打开并保存要编辑的场景。Unity 首次打开工程会解析包依赖并编译脚本。若 Cocos 显示插件未启用，在项目扩展管理器启用一次即可。同一台电脑一次打开一个要连接的同类工程。[Cocos 工程扩展说明](https://docs.cocos.com/creator/3.8/manual/en/editor/extension/install.html)
 
 打开工作台的「服务连接」可查看插件的在线状态。连接检测只做握手。手动将当前工作台场景写入打开的工程时，在「地编 → 引擎现场」点「同步当前场景到引擎」，同步成功后可查看保存回执。
 

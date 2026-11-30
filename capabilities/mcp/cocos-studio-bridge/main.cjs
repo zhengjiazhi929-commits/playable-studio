@@ -5,10 +5,10 @@ const path = require('node:path');
 const { createHash } = require('node:crypto');
 
 const name = 'studio-scene-bridge';
+const version = '1.1.0';
 const limit = 144 * 1024 * 1024;
 const tools = ['art_read_scene', 'art_edit_scene', 'art_capture_camera', 'art_apply_scene'];
-let server,
-  busy = false;
+let busy = false;
 const message = (scope, method, ...args) => Editor.Message.request(scope, method, ...args);
 const scene = (method, ...args) => message('scene', 'execute-scene-script', { name, method, args });
 function conflict(message) {
@@ -195,7 +195,7 @@ async function serve(req, res) {
       result = {
         protocolVersion: '2025-03-26',
         capabilities: { tools: {} },
-        serverInfo: { name, version: '1.0.0' },
+        serverInfo: { name, version },
       };
     else if (msg.method === 'tools/list')
       result = {
@@ -225,24 +225,70 @@ async function serve(req, res) {
     send(400, { jsonrpc: '2.0', id: id ?? null, error: { code: -32600, message: error.message } });
   }
 }
+// The editor reloads extension modules in the same process. Remember a manual
+// stop for this project until the user chooses Start or reopens the editor.
+const pausedProjects = process[Symbol.for('playable-studio.cocos.paused-projects')] ??= new Set();
+let server, ready, stopping, requested = false;
+
+function startServer() {
+  requested = true;
+  if (stopping) return stopping.then(() => requested && startServer());
+  if (server) return ready;
+  const port = Number(process.env.STUDIO_ENGINE_BRIDGE_PORT || 4396);
+  const instance = http.createServer(serve);
+  server = instance;
+  ready = new Promise(resolve => {
+    function failed(error) {
+      if (server === instance) server = null;
+      if (error.code === 'EADDRINUSE') {
+        console.warn('地编桥端口 ' + port + ' 已被占用。请先关闭占用该端口的桥，再从本工程的扩展菜单启动。');
+      } else {
+        console.warn('地编桥启动失败：' + error.message);
+      }
+      resolve(false);
+    }
+    instance.once('error', failed);
+    try {
+      instance.listen(port, '127.0.0.1', () => {
+        if (requested) console.log('美术地编 MCP http://127.0.0.1:' + instance.address().port + '/mcp');
+        resolve(true);
+      });
+    } catch (error) {
+      failed(error);
+    }
+  });
+  return ready;
+}
+
+function stopServer() {
+  requested = false;
+  if (stopping || !server) return stopping;
+  const instance = server;
+  stopping = ready.then(async listening => {
+    if (listening) {
+      await new Promise(resolve => {
+        instance.close(resolve);
+        instance.closeIdleConnections?.();
+      });
+    }
+    if (server === instance) server = null;
+    stopping = undefined;
+  });
+  return stopping;
+}
+
 exports.methods = {
   start() {
-    if (server) return;
-    const instance = http.createServer(serve);
-    server = instance;
-    instance.on('error', (e) => {
-      console.error(e.message);
-      if (server === instance) server = null;
-    });
-    const port = Number(process.env.STUDIO_ENGINE_BRIDGE_PORT || 4396);
-    instance.listen(port, '127.0.0.1', () =>
-      console.log('美术地编 MCP http://127.0.0.1:' + port + '/mcp'),
-    );
+    pausedProjects.delete(Editor.Project.path);
+    return startServer();
   },
   stop() {
-    server?.close();
-    server = null;
+    pausedProjects.add(Editor.Project.path);
+    return stopServer();
   },
 };
-exports.load = () => {};
-exports.unload = exports.methods.stop;
+exports.load = () => {
+  if (pausedProjects.has(Editor.Project.path) || process.argv?.some(arg => /^--build(?:=|$)/.test(arg))) return;
+  return startServer();
+};
+exports.unload = stopServer;
