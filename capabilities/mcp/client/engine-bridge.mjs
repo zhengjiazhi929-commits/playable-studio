@@ -1,8 +1,12 @@
+import { createHash } from 'node:crypto';
 import { problem } from '../../../core/errors.mjs';
+import { snapshot, verifyApplied } from './scene-state.mjs';
 
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 const MAX_SSE_EVENTS = 512;
 const APPLY_TOOL = 'art_apply_scene';
+const READ_TOOL = 'art_read_scene';
+const EDIT_TOOL = 'art_edit_scene';
 
 function responseFor(text, id) {
   let json;
@@ -64,7 +68,7 @@ async function readReply(res, id) {
 }
 
 // Called by the explicit sync route. An editor or adapter must already be running.
-export async function connectEngine(environment, requiredTools) {
+export async function connectEngine(environment, requiredTools, optionalTools = []) {
   const address = environment.STUDIO_ENGINE_MCP_URL;
   if (!address) throw problem(409, '尚未连接引擎 MCP。');
   const dest = new URL(address);
@@ -111,8 +115,9 @@ export async function connectEngine(environment, requiredTools) {
   for (const name of requiredTools) {
     if (!names.has(name)) throw problem(409, '当前引擎桥未提供 ' + name + ' 工具。');
   }
-  return async (name, args) => {
-    if (!requiredTools.includes(name)) throw problem(403, '该工具未获授权。');
+  const allowed = new Set([...requiredTools, ...optionalTools.filter(name => names.has(name))]);
+  const call = async (name, args) => {
+    if (!allowed.has(name)) throw problem(403, '该工具未获授权。');
     const result = await rpc('tools/call', { name, arguments: args });
     if (result.isError) {
       const conflict = result.structuredContent?.code === 'VERSION_CONFLICT';
@@ -122,24 +127,91 @@ export async function connectEngine(environment, requiredTools) {
     try { return JSON.parse(result.content?.find(c => c.type === 'text')?.text || '{}'); }
     catch { throw problem(502, '引擎保存回执格式无效。'); }
   };
+  call.supports = name => allowed.has(name);
+  return call;
 }
 
-export async function syncToEngine({environment, project, repo}) {
-  const call = await connectEngine(environment, [APPLY_TOOL]);
+function modelFiles(objects, repo) {
   const models = Object.create(null);
-  for (const object of project.scene.objects) {
+  for (const object of objects) {
     if (object.modelUrl && !Object.hasOwn(models, object.modelUrl)) {
       models[object.modelUrl] = repo.file(object.modelUrl).bytes.toString('base64');
     }
   }
+  return models;
+}
+
+// Local scene controls change horizontal placement, yaw and approved model bindings.
+// Keep existing slots, anchors, camera, lights and unchanged model nodes in the editor.
+function localChanges(current, desired) {
+  const byId = new Map(current.objects.map(o => [o.id, o]));
+  const changes = [], appearances = [];
+  for (const item of desired.objects) {
+    const existing = byId.get(item.id);
+    const move = { id: item.id };
+    for (const axis of ['x', 'z']) {
+      if (Math.fround(item[axis]) !== Math.fround(existing[axis])) move[axis] = item[axis];
+    }
+    const angle = (item.rotation - existing.rotation) % 360;
+    if (Math.min(Math.abs(angle), 360 - Math.abs(angle)) > 0.00001) move.rotation = item.rotation;
+    if (Object.keys(move).length > 1) changes.push(move);
+    if (item.modelUrl !== existing.modelUrl || item.assetVersion !== existing.assetVersion)
+      appearances.push({ id: item.id, modelUrl: item.modelUrl, assetVersion: item.assetVersion });
+  }
+  return { changes, appearances };
+}
+
+async function syncEditableScene(call, project, repo) {
+  const { scene, engineReceipt: previous } = project;
+  const read = async () => snapshot(await call(READ_TOOL, { projectId: project.id }), project);
+  let live = await read();
+  if (live.saved === false) throw problem(409, 'Cocos 中有未保存的修改，请先保存当前场景。');
+  if (previous && live.scenePath !== previous.scenePath)
+    throw problem(409, '请在 Cocos 中打开上次同步的场景。');
+  const requestId = createHash('sha256')
+    .update(JSON.stringify(['local-sync', project.id, previous?.engineVersion ?? null, scene]))
+    .digest('hex');
+  // A lost HTTP reply can leave the exact edit already saved. Verify it before acknowledging it.
+  if (live.lastRequestId !== requestId) {
+    if (previous && (!live.scene || live.engineVersion !== previous.engineVersion))
+      throw problem(409, 'Cocos 场景与上次同步时的版本不一致，已保留编辑器中的内容。');
+    if (!previous && live.scene) throw problem(409, '当前 Cocos 场景已有项目节点，缺少对应的同步记录。');
+    if (previous?.sceneVersion === scene.version) {
+      verifyApplied(live.scene, scene);
+      return previous;
+    }
+    const { changes, appearances } = live.scene ? localChanges(live.scene, scene) : { changes: [], appearances: [] };
+    if (!live.scene || changes.length || appearances.length) {
+      const reply = await call(EDIT_TOOL, {
+        projectId: project.id, scenePath: live.scenePath, expectedEngineVersion: live.engineVersion,
+        sceneVersion: scene.version, requestId, initialize: live.scene ? null : scene,
+        patch: { changes }, appearances, models: modelFiles(live.scene ? appearances : scene.objects, repo),
+      });
+      const saved = await read();
+      if (saved.scenePath !== live.scenePath || saved.engineVersion !== reply.engineVersion ||
+          reply.projectId !== project.id || reply.scenePath !== live.scenePath || saved.lastRequestId !== requestId)
+        throw problem(409, '写入后 Cocos 场景已变化，请检查当前场景。');
+      live = saved;
+    }
+  }
+  if (!live.scene || live.saved === false) throw problem(409, 'Cocos 未保存本次场景。');
+  verifyApplied(live.scene, scene);
+  return { engineVersion: live.engineVersion, sceneVersion: scene.version, scenePath: live.scenePath };
+}
+
+export async function syncToEngine({environment, project, repo}) {
+  const call = await connectEngine(environment, [APPLY_TOOL], [READ_TOOL, EDIT_TOOL]);
+  if (call.supports(READ_TOOL) && call.supports(EDIT_TOOL)) return syncEditableScene(call, project, repo);
   const witness = await call(APPLY_TOOL, {
     projectId: project.id, sceneVersion: project.scene.version, expectedEngineVersion: project.engineReceipt?.engineVersion ?? null,
-    scene: project.scene, models
+    ...(project.engineReceipt && { scenePath: project.engineReceipt.scenePath }),
+    scene: project.scene, models: modelFiles(project.scene.objects, repo)
   });
   const version = witness?.engineVersion;
   if (witness?.projectId !== project.id || witness.sceneVersion !== project.scene.version ||
       !(Number.isSafeInteger(version) || (typeof version === 'string' && version.trim())) ||
-      typeof witness.scenePath !== 'string' || !witness.scenePath.trim()) {
+      typeof witness.scenePath !== 'string' || !witness.scenePath.trim() ||
+      (project.engineReceipt && witness.scenePath !== project.engineReceipt.scenePath)) {
     throw problem(502, '引擎未返回匹配本次场景版本的保存凭据。');
   }
   return {engineVersion: String(version), sceneVersion: witness.sceneVersion, scenePath: witness.scenePath};

@@ -75,12 +75,13 @@ export async function projectRoute(req, res, path, { repo, harness, env }) {
               res,
               await harness.withEditor(id, async () => {
                 const receipt = await syncToEngine({ environment: env, project: p, repo });
-                return repo.change(id, (current) => {
-                  if (current.scene.version !== input.version)
-                    throw problem(409, '同步期间场景版本已变化。');
+                const saved = repo.change(id, (current) => {
                   current.engineReceipt = receipt;
                   log(current, 'engine', '引擎已保存场景 v' + receipt.sceneVersion + '。');
                 });
+                if (saved.scene.version !== receipt.sceneVersion)
+                  throw problem(409, '引擎已保存 v' + receipt.sceneVersion + '，工作台已有更新，请同步最新场景。');
+                return saved;
               }),
             );
           }

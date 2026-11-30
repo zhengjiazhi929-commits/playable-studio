@@ -3,9 +3,15 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import vm from 'node:vm';
 import { createRequire } from 'node:module';
-import { readFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { once } from 'node:events';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { createStudio } from '../../apps/api/server.mjs';
 import { makeReference } from '../../capabilities/tools/model-production/tools.mjs';
-import { planScene, layoutConflicts } from '../../capabilities/tools/scene/tools.mjs';
+import { planScene, patchScene, layoutConflicts } from '../../capabilities/tools/scene/tools.mjs';
+import { connectEngine, syncToEngine } from '../../capabilities/mcp/client/engine-bridge.mjs';
 import { runSceneAgent } from '../../agents/level-design/edit-scene.mjs';
 
 const spec = {
@@ -405,4 +411,155 @@ test('旧版 Cocos 项目沿用原节点、镜头与版本继续编辑', async (
   assert.equal(stage.getChildByName('桌'), slot);
   assert.equal(slot.position.x, 3);
   assert.equal(ops.read('p').lastRequestId, 'update');
+});
+
+// Run both shipped bridge processes against the native scene doubles above.
+// Only Cocos' message bus, asset database and project directory are substituted.
+async function startBundledBridge(t, directory) {
+  const native = await loadNative();
+  const sceneFile = join(directory, 'assets', 'Kitchen.scene');
+  await mkdir(join(directory, 'assets'));
+  await writeFile(sceneFile, '{}');
+  let saves = 0, interruptedSave = null;
+  async function request(scope, method, arg) {
+    switch (scope + '/' + method) {
+      case 'scene/execute-scene-script':
+        if (arg.method === 'read' && saves === interruptedSave) {
+          interruptedSave = null;
+          throw Error('模拟读回中断');
+        }
+        return native.ops[arg.method](...arg.args);
+      case 'scene/query-dirty': return false;
+      case 'scene/snapshot':
+      case 'asset-db/refresh-asset': return;
+      case 'scene/save-scene': return writeFile(sceneFile, String(++saves));
+      case 'asset-db/query-url': return 'db://assets/Kitchen.scene';
+      case 'asset-db/query-uuid': return arg;
+      case 'asset-db/query-asset-meta':
+        return { subMetas: { scene: { importer: 'gltf-scene', userData: { gltfIndex: 0 }, uuid: arg + '-prefab' } } };
+      default: throw Error('Unexpected editor message: ' + scope + '/' + method);
+    }
+  }
+  let server;
+  const exports = {}, localRequire = createRequire(import.meta.url);
+  vm.runInNewContext(
+    await readFile(new URL('../../capabilities/mcp/cocos-studio-bridge/main.cjs', import.meta.url), 'utf8'),
+    {
+      exports, Buffer, setTimeout,
+      process: { env: { STUDIO_ENGINE_BRIDGE_PORT: '0' } },
+      require: name => name === 'node:http'
+        ? { createServer: handler => (server = http.createServer(handler)) }
+        : localRequire(name),
+      Editor: { Project: { path: directory }, Message: { request } },
+    },
+  );
+  exports.methods.start();
+  await once(server, 'listening');
+  t.after(async () => {
+    const closed = once(server, 'close');
+    exports.methods.stop();
+    server.closeAllConnections();
+    await closed;
+  });
+  return {
+    ...native, url: 'http://127.0.0.1:' + server.address().port + '/mcp',
+    get saves() { return saves; },
+    interruptNextSaveReceipt() { interruptedSave = saves + 1; },
+  };
+}
+
+test('本地项目修改摆放后再次同步到自带 Cocos 桥，保留原节点并保护编辑器手调', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'cocos-local-resync-'));
+  let studio;
+  t.after(async () => {
+    await studio?.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+  const bridge = await startBundledBridge(t, directory);
+  studio = createStudio({ directory: join(directory, 'studio'), env: { STUDIO_ENGINE_MCP_URL: bridge.url } });
+  studio.server.listen(0, '127.0.0.1');
+  await once(studio.server, 'listening');
+  const base = 'http://127.0.0.1:' + studio.server.address().port;
+  async function request(path, method = 'GET', data, status = 200) {
+    const response = await fetch(base + path, {
+      method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(data),
+    });
+    const result = await response.json();
+    assert.equal(response.status, status, JSON.stringify(result));
+    return result;
+  }
+  let p = await request('/api/projects', 'POST', { title: '摆放', brief: '放一个柜台。' }, 201);
+  const path = '/api/projects/' + p.id;
+  p = await request(path + '/start', 'POST', {});
+  for (let i = 0; i < 500 && p.status !== 'review'; i++) {
+    await delay(20);
+    p = await request(path);
+  }
+  assert.equal(p.status, 'review');
+  const sync = () => request(path + '/engine-sync', 'POST', { version: p.scene.version });
+  const move = x => request(path + '/scene', 'PATCH', {
+    version: p.scene.version, changes: [{ id: p.scene.objects[0].id, x }],
+  });
+  p = await sync();
+  const first = p.engineReceipt;
+  const object = p.scene.objects[0];
+  const root = bridge.scene.getChildByName('Game Production ' + p.id);
+  const slot = root.getChildByName(object.name);
+  const mount = slot.getChildByName('Studio Visual');
+  const model = mount.getChildByName('Studio Model');
+  assert.ok(model);
+  assert.equal(slot.position.x, object.x);
+  p = await move(object.x + 2);
+  assert.equal(slot.position.x, object.x);
+  p = await sync();
+  assert.equal(p.engineReceipt.sceneVersion, p.scene.version);
+  assert.notEqual(p.engineReceipt.engineVersion, first.engineVersion);
+  assert.equal(bridge.scene.getChildByName(root.name), root);
+  assert.equal(root.getChildByName(object.name), slot);
+  assert.equal(slot.getChildByName('Studio Visual').getChildByName('Studio Model'), model);
+  assert.equal(bridge.ops.read(p.id).scene.objects[0].x, object.x + 2);
+
+  const last = p.engineReceipt;
+  const savedCount = bridge.saves;
+  p = await sync();
+  assert.equal(bridge.saves, savedCount);
+  assert.deepEqual(p.engineReceipt, last);
+  slot.setPosition(object.x + 3, slot.position.y, slot.position.z);
+  p = await move(object.x + 4);
+  await request(path + '/engine-sync', 'POST', { version: p.scene.version }, 409);
+  assert.equal(slot.position.x, object.x + 3);
+  assert.deepEqual((await request(path)).engineReceipt, last);
+});
+
+test('旧版首次同步的场景可继续修改，保存后读回中断可以重试且只写一次', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'cocos-upgrade-resync-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const bridge = await startBundledBridge(t, directory);
+  const environment = { STUDIO_ENGINE_MCP_URL: bridge.url };
+  const project = { id: 'existing-project', scene: planScene(spec) };
+
+  // The released client initialized the scene with art_apply_scene and kept only this receipt.
+  const oldClient = await connectEngine(environment, ['art_apply_scene']);
+  const { engineVersion, sceneVersion, scenePath } = await oldClient('art_apply_scene', {
+    projectId: project.id, sceneVersion: project.scene.version, expectedEngineVersion: null,
+    scene: project.scene, models: {},
+  });
+  project.engineReceipt = { engineVersion, sceneVersion, scenePath };
+  assert.equal(bridge.ops.read(project.id).lastRequestId, 'sync-' + sceneVersion);
+
+  const first = project.scene.objects[0];
+  project.scene = patchScene(project.scene, sceneVersion, [{ id: first.id, z: first.z + 2, rotation: 70 }]);
+  bridge.interruptNextSaveReceipt();
+  const sync = () => syncToEngine({ environment, project, repo: {} });
+  await assert.rejects(sync, { status: 502, message: /模拟读回中断/ });
+  assert.equal(bridge.saves, 2);
+  const observed = bridge.ops.read(project.id).scene.objects[0];
+  assert.equal(observed.z, first.z + 2);
+  assert.equal(observed.rotation, 70);
+
+  const recovered = await sync();
+  assert.equal(bridge.saves, 2);
+  assert.equal(recovered.sceneVersion, project.scene.version);
+  assert.equal(recovered.scenePath, scenePath);
+  assert.notEqual(recovered.engineVersion, engineVersion);
 });

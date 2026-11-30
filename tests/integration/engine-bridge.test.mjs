@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { syncToEngine } from '../../capabilities/mcp/client/engine-bridge.mjs';
+import { replaceAppearance } from '../../capabilities/tools/scene/tools.mjs';
 import { createStudio } from '../../apps/api/server.mjs';
 
 async function listen(server) {
@@ -116,6 +117,46 @@ test('only explicit engine-sync connects, negotiates MCP and saves a matching re
   assert.equal((await call(path+'/engine-sync','POST',{version:p.scene.version})).status,502);
   assert.equal(mock.calls.at(-1).params.arguments.expectedEngineVersion,'rev-7');
   assert.deepEqual((await call(path)).data.engineReceipt,sync.data.engineReceipt);
+});
+
+test('sync retains the saved engine revision when placement advances and can send the latest scene', async t => {
+  const mock = await mockAdapter(t);
+  const directory = await mkdtemp(join(tmpdir(), 'studio-sync-placement-'));
+  const app = createStudio({ directory, env: { STUDIO_ENGINE_MCP_URL: mock.url } });
+  const base = await listen(app.server);
+  t.after(async () => { await app.close(); await rm(directory, { recursive: true, force: true }); });
+  const { id } = app.harness.create({ title: '展示区', brief: '放一个柜台。' });
+  app.harness.start(id);
+  for (let i = 0; i < 500 && app.repo.get(id).status !== 'review'; i++) await delay(20);
+  assert.equal(app.repo.get(id).status, 'review');
+  const { scene } = app.repo.get(id);
+  const sync = (version) => fetch(base + '/api/projects/' + id + '/engine-sync', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ version }),
+  });
+  // Finish a local asset placement after the engine receives the old scene and before it replies.
+  mock.reply = (receipt) => {
+    app.repo.change(id, p => {
+      const slot = p.scene.objects[0];
+      p.scene = replaceAppearance(p.scene, slot.assetKey, { modelUrl: slot.modelUrl, assetVersion: 'counter@2' }, p.scene.version);
+    });
+    return { structuredContent: receipt };
+  };
+  const first = await sync(scene.version);
+  const firstBody = await first.json();
+  assert.equal(first.status, 409, JSON.stringify(firstBody));
+  assert.match(firstBody.error, /同步最新场景/);
+  const changed = app.repo.get(id);
+  assert.equal(changed.scene.version, scene.version + 1);
+  assert.equal(changed.scene.objects[0].assetVersion, 'counter@2');
+  assert.equal(changed.engineReceipt?.sceneVersion, scene.version);
+  assert.equal(changed.engineReceipt.engineVersion, 'rev-7');
+  mock.reply = (r) => ({ structuredContent: { ...r, engineVersion: 'rev-8' } });
+  const retry = await sync(changed.scene.version);
+  const saved = await retry.json();
+  assert.equal(retry.status, 200, JSON.stringify(saved));
+  assert.equal(mock.calls.at(-1).params.arguments.expectedEngineVersion, 'rev-7');
+  assert.equal(saved.engineReceipt.sceneVersion, changed.scene.version);
+  assert.equal(saved.engineReceipt.engineVersion, 'rev-8');
 });
 
 const project = {id:'p1',scene:{version:4,objects:[{modelUrl:'/files/a'},{modelUrl:'/files/a'}]}};
