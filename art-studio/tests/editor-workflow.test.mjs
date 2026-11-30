@@ -5,7 +5,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { makeModel, makeReference } from '../art/tools.mjs';
+import { makeModel, makeReference } from '../model-production/tools.mjs';
 import { createStudio } from '../server.mjs';
 
 test('公司模式 HTTP 全程：搭占位、挂正式模型、按反馈改、拦截旧镜头、手调一次采用', async (t) => {

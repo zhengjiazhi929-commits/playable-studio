@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { unzipSync, zipSync, strToU8 } from 'fflate';
 import { createStudio } from '../server.mjs';
-import { makeReference } from '../art/tools.mjs';
+import { makeReference } from '../model-production/tools.mjs';
 import { extractBrief } from '../core/brief-text.mjs';
 
 async function open(dir, options = {}) {

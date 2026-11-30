@@ -4,7 +4,7 @@ import http from 'node:http';
 import vm from 'node:vm';
 import { createRequire } from 'node:module';
 import { readFile } from 'node:fs/promises';
-import { makeReference } from '../art/tools.mjs';
+import { makeReference } from '../model-production/tools.mjs';
 import { planScene, layoutConflicts } from '../scene/tools.mjs';
 import { runSceneAgent } from '../core/scene-agent.mjs';
 

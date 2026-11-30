@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { Repository } from '../core/db.mjs';
 import { auditScene, sealApproval, stageWitness } from '../core/scene-acceptance.mjs';
 import { planScene, replaceAppearance } from '../scene/tools.mjs';
-import { makeModel, makeConcept, makeReference } from '../art/tools.mjs';
+import { makeModel, makeConcept, makeReference } from '../model-production/tools.mjs';
 
 function example(t) {
   const dir = mkdtempSync(join(tmpdir(), 'scene-approval-'));

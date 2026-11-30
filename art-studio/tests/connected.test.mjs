@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createStudio } from '../server.mjs';
-import { makeReference, makeConcept, makeModel, makePartImage } from '../art/tools.mjs';
+import { makeReference, makeConcept, makeModel, makePartImage } from '../model-production/tools.mjs';
 
 const oven = { id: 'oven', kind: 'oven', name: '烤箱', parts: ['body', 'door'], instances: 1 };
 const counter = { id: 'counter', kind: 'counter', name: '柜台', parts: ['body'], instances: 1 };

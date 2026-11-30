@@ -12,8 +12,8 @@ import {
   makePartImage,
   makeModel,
   validateModel,
-} from '../art/tools.mjs';
-import { createArtProvider } from '../art/provider.mjs';
+} from '../model-production/tools.mjs';
+import { createArtProvider } from '../model-production/provider.mjs';
 import { runSceneAgent, verifyEngineRevision } from './scene-agent.mjs';
 import { auditScene, stageWitness, sealApproval } from './scene-acceptance.mjs';
 import { planScene, patchScene, replaceAppearance, layoutConflicts } from '../scene/tools.mjs';

@@ -7,7 +7,7 @@ import { Repository, problem, log } from './core/db.mjs';
 import { stageWitness } from './core/scene-acceptance.mjs';
 import { assetRequirements } from './core/asset-requirements.mjs';
 import { Harness } from './core/harness.mjs';
-import { validateModel } from './art/tools.mjs';
+import { validateModel } from './model-production/tools.mjs';
 import { exportScene } from './scene/tools.mjs';
 import { syncToEngine } from './core/engine-bridge.mjs';
 import { extractBrief } from './core/brief-text.mjs';

@@ -8,7 +8,7 @@ import { Repository } from '../core/db.mjs';
 import { Harness } from '../core/harness.mjs';
 import { matchAsset } from '../core/planning.mjs';
 import { revisionStart } from '../core/model-review.mjs';
-import { makeModel } from '../art/tools.mjs';
+import { makeModel } from '../model-production/tools.mjs';
 
 async function workflow(t) {
   const directory = await mkdtemp(join(tmpdir(), 'model-review-'));
