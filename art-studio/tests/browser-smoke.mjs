@@ -27,18 +27,40 @@ try {
   await page.getByRole('button', { name: '创建项目' }).click();
   await page.getByRole('button', { name: '启动生产' }).click();
 
-  const decide = page.getByRole('button', { name: '确认新做' }).first();
-  const reviewScene = page.getByRole('link', { name: '检查美术场景' });
-  // Semantic retrieval can surface ambiguous candidates depending on the local backend.
-  await reviewScene.or(decide).first().waitFor();
-  while (await decide.isVisible()) {
-    const resolved = page.waitForResponse(
-      (r) => r.url().endsWith('/matches') && r.request().method() === 'POST',
-    );
-    await decide.click();
-    assert.ok((await resolved).ok());
-    await reviewScene.or(decide).first().waitFor();
+  // The backend-first model review has no page yet. Simulate the human's explicit
+  // decision via its public API, then continue testing the existing scene UI.
+  const projectId = page.url().split('/p/')[1].split('/')[0];
+  const projectUrl = origin + '/api/projects/' + projectId;
+  let ready = false;
+  for (let i = 0; i < 400; i++) {
+    const current = await (await page.request.get(projectUrl)).json();
+    for (const asset of current.spec.assets) {
+      if (asset.match?.status === 'review') {
+        const decision = await page.request.post(projectUrl + '/matches', {
+          data: { assetKey: asset.id, newModel: true },
+        });
+        assert.ok(decision.ok());
+      }
+      if (asset.modelCandidate?.status === 'pending') {
+        const decision = await page.request.post(projectUrl + '/model-review', {
+          data: {
+            assetKey: asset.id,
+            version: asset.modelCandidate.version,
+            decision: 'approve',
+          },
+        });
+        assert.ok(decision.ok());
+      }
+    }
+    if (current.status === 'review') {
+      ready = true;
+      break;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 80));
   }
+  assert.ok(ready);
+  await page.reload();
+  const reviewScene = page.getByRole('link', { name: '检查美术场景' });
   await reviewScene.click();
   await page.getByText('三维预览 · 拖动旋转 / 滚轮缩放').waitFor();
   const object = page.getByLabel('场景物件');

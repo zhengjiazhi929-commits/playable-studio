@@ -9,7 +9,21 @@ import { problem } from './db.mjs';
 const exec = promisify(execFile);
 const source = fileURLToPath(new URL('./ChineseEmbedding.swift', import.meta.url));
 const sha = (s) => createHash('sha256').update(s).digest('hex');
-const aliasText = (c) => [c.name, ...(c.tags || []), ...(c.parts || []), c.description || ''].join(' ');
+const aliasText = (c) =>
+  [
+    c.name,
+    ...(c.tags || []),
+    ...(c.parts || []),
+    c.description,
+    c.styleVersion,
+    ...(c.requirements?.colors || []),
+    ...(c.requirements?.excludedColors || []).map((color) => '禁用 ' + color),
+    ...(c.requirements?.uses || []),
+    ...(c.requirements?.excludedUses || []).map((use) => '禁止用于 ' + use),
+    ...(c.requirements?.details || []),
+  ]
+    .filter(Boolean)
+    .join(' ');
 const fold = (s) => s.trim().toLowerCase().replace(/\s+/g, '');
 function overlap(a, b) {
   const grams = (s) =>
@@ -101,7 +115,7 @@ export class AssetSearch {
     }
     return out;
   }
-  async find(query, { connected = false, limit = 8 } = {}) {
+  async find(query, { connected = false, limit = 8, name = query } = {}) {
     const latest = new Map();
     for (const c of this.repo.cards())
       if (!(connected && c.source === 'fixture') && !latest.has(c.id)) latest.set(c.id, c);
@@ -126,10 +140,11 @@ export class AssetSearch {
     if (connected && !vectors) throw problem(503, '公司模式需要配置 Embedding，或在本机启用中文句向量。');
     const assets = cards
       .map((c, i) => {
-        const literal = [c.name, ...c.tags].some((s) => fold(s) === fold(needle));
+        const literal = [c.name, ...(c.tags || [])].some((s) => fold(s) === fold(name));
         const semantic = Math.max(0, cosine(vectors?.[0], vectors?.[i + 1]));
         const lexical = overlap(needle, aliasText(c));
-        const score = literal ? 1 : vectors ? 0.72 * semantic + 0.28 * lexical : lexical;
+        const similarity = vectors ? 0.72 * semantic + 0.28 * lexical : lexical;
+        const score = literal ? (name === query ? 1 : 0.7 + 0.3 * similarity) : similarity;
         return { ...c, semantic: +semantic.toFixed(4), score: +score.toFixed(4), exact: literal };
       })
       .sort((a, b) => b.score - a.score || a.name.localeCompare(b.name))

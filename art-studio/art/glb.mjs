@@ -1,8 +1,9 @@
-import { materials, fixtureGeometry } from './geometry.mjs';
+import { fixtureMaterials, fixtureGeometry } from './geometry.mjs';
 import { hasMediaSignature } from './media-format.mjs';
 
 export function encodeFixture(asset, partNames) {
   const groups = fixtureGeometry(asset, partNames);
+  const materials = fixtureMaterials(asset);
   const doc = {
     asset: {
       version: '2.0',

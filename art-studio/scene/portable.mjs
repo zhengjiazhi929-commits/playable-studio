@@ -107,7 +107,8 @@ export async function composeScene(scene, title, models) {
   let placeholder;
   const resolvers = new Map();
   for (const item of scene.objects) {
-    const slot = doc.createNode(item.name).setTranslation([item.x, 0, item.z]).setRotation(eulerRotation([0, item.rotation, 0]))
+    const slot = doc.createNode(item.name).setTranslation([item.x, item.engineTransform?.y ?? 0, item.z]).setRotation(eulerRotation(item.engineTransform?.euler || [0, item.rotation, 0]))
+      .setScale(item.engineTransform?.scale || [1, 1, 1])
       .setExtras({ slotId: item.id, assetKey: item.assetKey, assetVersion: item.assetVersion });
     root.addChild(slot);
     const visual = doc.createNode('Studio Visual');

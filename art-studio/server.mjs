@@ -3,7 +3,9 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { resolve, extname, sep } from 'node:path';
-import { Repository, problem, log, imageUpload } from './core/db.mjs';
+import { Repository, problem, log } from './core/db.mjs';
+import { stageWitness } from './core/scene-acceptance.mjs';
+import { assetRequirements } from './core/asset-requirements.mjs';
 import { Harness } from './core/harness.mjs';
 import { validateModel } from './art/tools.mjs';
 import { exportScene } from './scene/tools.mjs';
@@ -90,6 +92,7 @@ function importAsset(repo, input) {
       version: (prev?.version || 0) + 1,
       tags,
       description: String(input.description || name).slice(0, 1000),
+      requirements: assetRequirements(input.requirements),
       styleVersion: String(input.styleVersion || '').slice(0, 120),
       url,
       source: 'upload',
@@ -100,9 +103,9 @@ function importAsset(repo, input) {
 export function createStudio({ directory, env = process.env, ...options } = {}) {
   const repo = new Repository(resolve(directory || env.STUDIO_DATA_DIR || resolve(root, '.art-data')));
   const harness = new Harness(repo, env, options);
+  repo.archiveLegacyApprovals();
   harness.seed();
   harness.recover();
-  const syncs = new Set();
   const handler = async (req, res) => {
     const host = req.headers.host || '',
       local = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i;
@@ -117,6 +120,12 @@ export function createStudio({ directory, env = process.env, ...options } = {}) 
         integrations: harness.integration,
         embeddingBackend: harness.search.remote ? '公司 Embedding' : harness.search.name,
         workers: { main: true, art: true, scene: true, gameplay: false },
+        orchestrator: 'backend',
+        agents: [
+          { role: 'planning', name: '制作规划 Agent', taskRole: 'main' },
+          { role: 'art', name: '3D 美术 Agent', taskRole: 'art' },
+          { role: 'scene', name: '地编 Agent', taskRole: 'scene' },
+        ],
       });
     if (path === '/api/brief-text' && method === 'POST')
       return json(res, extractBrief((await body(req)).file));
@@ -139,6 +148,10 @@ export function createStudio({ directory, env = process.env, ...options } = {}) 
     if (route) {
       const [, id, op, key] = route;
       if (!op && method === 'GET') return json(res, repo.get(id));
+      if (op === 'approvals' && method === 'GET') {
+        repo.get(id);
+        return json(res, { approvals: repo.approvals(id) });
+      }
       if (op === 'context' && method === 'GET') {
         const p = repo.get(id),
           t = p.tasks.find((t) => t.key === key);
@@ -171,41 +184,38 @@ export function createStudio({ directory, env = process.env, ...options } = {}) 
               return json(res, harness.resolve(id, input));
             case 'replacement':
               return json(res, harness.replaceFailedAsset(id, input));
+            case 'model-review':
+              return json(res, await harness.reviewModel(id, input));
             case 'witness':
               return json(
                 res,
                 repo.change(id, (p) => {
-                  if (!['review', 'complete'].includes(p.status) || input.version !== p.scene?.version)
-                    throw problem(409, '预览已过期，请重新查看场景。');
-                  const f = imageUpload(input.image);
-                  p.witness = {
-                    version: p.scene.version,
-                    url: repo.saveFile(f.bytes, f.mime),
-                    source: input.source === 'upload' ? 'upload' : 'webgl',
-                  };
-                  log(p, 'preview', '已记录场景 v' + p.scene.version + ' 的人工验收截图。');
+                  if (harness.usesEditor(p)) throw problem(409, '已连接引擎的项目请使用目标镜头原始回执。');
+                  stageWitness(p, repo, input);
                 }),
               );
             case 'approve':
-              return json(res, harness.approve(id, input.version));
+              return json(res, await harness.approve(id, input));
+            case 'scene-agent':
+              return json(res, await harness.editEngine(id, input));
             case 'engine-sync': {
               const p = repo.get(id);
               if (!p.scene || p.scene.version !== input.version)
                 throw problem(409, '请重新选择希望同步的场景版本。');
-              if (syncs.has(id)) throw problem(409, '该场景正在同步。');
-              syncs.add(id);
-              try {
-                const receipt = await syncToEngine({ environment: env, project: p, repo });
-                return json(
-                  res,
-                  repo.change(id, (current) => {
+              if (harness.usesEditor(p))
+                return json(res, await harness.editEngine(id, { version: input.version, mode: 'build' }));
+              return json(
+                res,
+                await harness.withEditor(id, async () => {
+                  const receipt = await syncToEngine({ environment: env, project: p, repo });
+                  return repo.change(id, (current) => {
+                    if (current.scene.version !== input.version)
+                      throw problem(409, '同步期间场景版本已变化。');
                     current.engineReceipt = receipt;
                     log(current, 'engine', '引擎已保存场景 v' + receipt.sceneVersion + '。');
-                  }),
-                );
-              } finally {
-                syncs.delete(id);
-              }
+                  });
+                }),
+              );
             }
           }
       }

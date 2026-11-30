@@ -51,3 +51,18 @@ export async function askModel(env, role, instruction, payload, images = []) {
     throw problem(502, '模型未返回符合要求的 JSON 对象。', 'INVALID_MODEL_OUTPUT');
   }
 }
+
+// The model may select one scoped edit tool. The Harness validates the tool arguments
+// against the live scene and the artist's allowed targets before sending them over MCP.
+export async function requestSceneTool(env, messages, tool) {
+  const data = await postGateway(env, 'chat/completions', {
+    model: env.STUDIO_SCENE_MODEL || env.STUDIO_MODEL, messages,
+    tools: [{ type: 'function', function: tool }],
+    tool_choice: { type: 'function', function: { name: tool.name } }
+  });
+  const message = data?.choices?.[0]?.message, calls = message?.tool_calls;
+  if (calls?.length !== 1 || calls[0].type !== 'function' || calls[0].function?.name !== tool.name)
+    throw problem(502, '地编模型未选择规定的单次局部编辑工具。');
+  try { return JSON.parse(calls[0].function.arguments); }
+  catch { throw problem(502, '地编工具参数不是有效 JSON。'); }
+}

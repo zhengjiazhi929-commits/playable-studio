@@ -1,5 +1,5 @@
 import { deflateSync } from 'node:zlib';
-import { fixtureGeometry, materials } from './geometry.mjs';
+import { fixtureGeometry, fixtureMaterials } from './geometry.mjs';
 
 const crcTable = Array.from({ length: 256 }, (_, i) => {
   let value = i;
@@ -47,6 +47,7 @@ const light = normalize([-0.45, 0.83, 0.6]);
 const orient = (ax, ay, bx, by, cx, cy) => (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
 
 export function renderFixture(asset, { part, reference = false } = {}) {
+  const materials = fixtureMaterials(asset);
   const all = fixtureGeometry(asset),
     groups = part ? all.filter((g) => g.name === part) : all;
   if (!groups.length) throw new Error('未找到要预览的独立部件。');

@@ -14,7 +14,7 @@ const palette = {
   paper: '#eee6cd',
 };
 
-export const materials = Object.entries(palette).map(([name, hex]) => {
+function materialFor(name, hex) {
   const srgb = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
   const linear = srgb.map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
   return {
@@ -26,7 +26,21 @@ export const materials = Object.entries(palette).map(([name, hex]) => {
       metallicFactor: name === 'metal' ? 0.25 : 0,
     },
   };
-});
+}
+export const materials = Object.entries(palette).map(([name, hex]) => materialFor(name, hex));
+
+// The offline demo supports a small, explicit set of body recolours. Company
+// jobs receive the original free-text feedback and the prior concept image.
+export function fixtureMaterials(asset) {
+  const colorNames = { 红色: '#c7504d', 蓝色: '#477bb7', 绿色: '#65a56f', 黄色: '#ebbe48',
+    紫色: '#996eac', 白色: '#e6e4df', 黑色: '#393a40' };
+  const commands = (asset.modelReviewHistory || []).filter(r => r.decision === 'revise')
+    .flatMap(r => [...r.feedback.matchAll(/(?<!不)(?<!不要)(?:改成|改为|换成|换为)\s*(红色|蓝色|绿色|黄色|紫色|白色|黑色)/g)]);
+  if (!commands.length) return materials;
+  const color = colorNames[commands.at(-1)[1]];
+  const base = { coffee: 'mint', counter: 'mint', apple: 'apple' }[kindOf(asset)] || 'peach';
+  return materials.map(material => material.name === base ? materialFor(base, color) : material);
+}
 
 const matIndex = (name) => materials.findIndex((m) => m.name === name);
 const unit = (a) => {

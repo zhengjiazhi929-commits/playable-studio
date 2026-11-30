@@ -92,17 +92,39 @@ test('本地 HTTP 混合资产项目、导入、编辑、验收、导出及重�
   const url = '/api/projects/' + p.id;
   const get = async () => (await req(url)).data;
   assert.equal((await req(url + '/start', 'POST', {})).data.status, 'running');
-  p = await waitFor(get, (p) => ['review', 'attention'].includes(p.status));
-  if (p.status === 'attention') {
-    for (const a of p.spec.assets.filter((a) => a.match?.status === 'review'))
-      await req(url + '/matches', 'POST', { assetKey: a.id, newModel: true });
-    p = await waitFor(get, (p) => p.status === 'review' || p.tasks.some((t) => t.status === 'failed'));
-  }
+  let inspected = false;
+  p = await waitFor(
+    async () => {
+      const current = await get();
+      for (const a of current.spec.assets) {
+        if (a.match?.status === 'review')
+          assert.equal((await req(url + '/matches', 'POST', { assetKey: a.id, newModel: true })).status, 200);
+        if (a.modelCandidate?.status === 'pending') {
+          assert.equal((a.output || {}).url, undefined);
+          assert.ok(!current.scene?.objects.find((o) => o.assetKey === a.id)?.modelUrl);
+          assert.equal(
+            (
+              await req(url + '/model-review', 'POST', {
+                assetKey: a.id,
+                version: a.modelCandidate.version,
+                decision: 'approve',
+              })
+            ).status,
+            200,
+          );
+          inspected = true;
+        }
+      }
+      return current;
+    },
+    (current) => current.status === 'review' || current.tasks.some((t) => t.status === 'failed'),
+  );
+  assert.ok(inspected, '新做烤箱需要模型人工把关');
   assert.equal(p.status, 'review', JSON.stringify(p.tasks.filter((t) => t.error)));
   assert.equal(p.spec.assets.find((a) => a.id === 'counter').match.status, 'reuse');
   assert.equal(p.spec.assets.find((a) => a.id === 'oven').match.status, 'new');
   assert.equal(p.scene.objects.length, 3);
-  assert.equal(p.tasks.find((t) => t.op === 'layout').deps[0], 'match');
+  assert.equal(p.tasks.find((t) => t.op === 'layout').deps[0], 'parse');
   assert.ok(p.tasks.some((t) => t.op === 'segment' && t.status === 'done'));
   const target = p.scene.objects.find((o) => o.assetKey === 'oven'),
     v = p.scene.version;
@@ -117,6 +139,20 @@ test('本地 HTTP 混合资产项目、导入、编辑、验收、导出及重�
   const witness = await req(url + '/witness', 'POST', { version: p.scene.version, image, source: 'upload' });
   assert.equal(witness.status, 200);
   assert.equal((await req(url + '/approve', 'POST', { version: p.scene.version })).data.status, 'complete');
+  const proof = (await req(url + '/approvals')).data.approvals[0];
+  assert.equal(proof.sceneVersion, p.scene.version);
+  assert.equal((await req(proof.witness.url)).status, 200);
+  const adopted = (
+    await req(url + '/scene', 'PATCH', {
+      version: p.scene.version,
+      changes: [{ id: target.id, x: 5 }],
+      adopt: true,
+      image,
+      source: 'upload',
+    })
+  ).data;
+  assert.equal(adopted.status, 'complete');
+  assert.equal((await req(url + '/approvals')).data.approvals.length, 2);
   const zip = await req(url + '/export');
   assert.equal(zip.status, 200);
   const entries = Object.keys(unzipSync(zip.data));

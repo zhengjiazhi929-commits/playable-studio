@@ -64,7 +64,7 @@ async function readReply(res, id) {
 }
 
 // Called by the explicit sync route. An editor or adapter must already be running.
-export async function syncToEngine({environment, project, repo}) {
+export async function connectEngine(environment, requiredTools) {
   const address = environment.STUDIO_ENGINE_MCP_URL;
   if (!address) throw problem(409, '尚未连接引擎 MCP。');
   const dest = new URL(address);
@@ -107,25 +107,35 @@ export async function syncToEngine({environment, project, repo}) {
   protocol = init.protocolVersion;
   await rpc('notifications/initialized', {}, true);
   const listed = await rpc('tools/list', {});
-  if (!Array.isArray(listed.tools) || !listed.tools.some(tool => tool?.name === APPLY_TOOL)) {
-    throw problem(409, '当前引擎桥未提供 art_apply_scene 工具。');
+  const names = new Set((Array.isArray(listed.tools) ? listed.tools : []).map(tool => tool.name));
+  for (const name of requiredTools) {
+    if (!names.has(name)) throw problem(409, '当前引擎桥未提供 ' + name + ' 工具。');
   }
+  return async (name, args) => {
+    if (!requiredTools.includes(name)) throw problem(403, '该工具未获授权。');
+    const result = await rpc('tools/call', { name, arguments: args });
+    if (result.isError) {
+      const conflict = result.structuredContent?.code === 'VERSION_CONFLICT';
+      throw problem(conflict ? 409 : 502, conflict ? '编辑器已发生变化，请重新读取。' : '引擎执行失败：' + String(result.content?.find(c => c.type === 'text')?.text || name).slice(0,400));
+    }
+    if (result.structuredContent) return result.structuredContent;
+    try { return JSON.parse(result.content?.find(c => c.type === 'text')?.text || '{}'); }
+    catch { throw problem(502, '引擎保存回执格式无效。'); }
+  };
+}
+
+export async function syncToEngine({environment, project, repo}) {
+  const call = await connectEngine(environment, [APPLY_TOOL]);
   const models = Object.create(null);
   for (const object of project.scene.objects) {
     if (object.modelUrl && !Object.hasOwn(models, object.modelUrl)) {
       models[object.modelUrl] = repo.file(object.modelUrl).bytes.toString('base64');
     }
   }
-  const result = await rpc('tools/call', {name:APPLY_TOOL, arguments:{
+  const witness = await call(APPLY_TOOL, {
     projectId: project.id, sceneVersion: project.scene.version, expectedEngineVersion: project.engineReceipt?.engineVersion ?? null,
     scene: project.scene, models
-  }});
-  if (result.isError) throw problem(502, '引擎拒绝写入，可能有更新的人工调整。');
-  let witness = result.structuredContent;
-  if (witness == null) {
-    try { witness = JSON.parse(result.content?.find(c => c.type === 'text')?.text || '{}'); }
-    catch { throw problem(502, '引擎保存回执格式无效。'); }
-  }
+  });
   const version = witness?.engineVersion;
   if (witness?.projectId !== project.id || witness.sceneVersion !== project.scene.version ||
       !(Number.isSafeInteger(version) || (typeof version === 'string' && version.trim())) ||

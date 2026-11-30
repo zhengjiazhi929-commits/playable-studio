@@ -1,0 +1,36 @@
+{
+  "name": "studio-scene-bridge",
+  "version": "1.0.0",
+  "package_version": 2,
+  "editor": ">=3.8.0 <3.9.0",
+  "main": "./main.cjs",
+  "contributions": {
+    "menu": [
+      {
+        "path": "i18n:menu.extension",
+        "label": "启动美术地编 MCP",
+        "message": "studio-start"
+      },
+      {
+        "path": "i18n:menu.extension",
+        "label": "停止美术地编 MCP",
+        "message": "studio-stop"
+      }
+    ],
+    "messages": {
+      "studio-start": {
+        "methods": [
+          "start"
+        ]
+      },
+      "studio-stop": {
+        "methods": [
+          "stop"
+        ]
+      }
+    },
+    "scene": {
+      "script": "./scene.cjs"
+    }
+  }
+}

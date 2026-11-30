@@ -22,6 +22,8 @@ export class Repository {
       CREATE TABLE IF NOT EXISTS files(hash TEXT PRIMARY KEY, mime TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS assets(id TEXT NOT NULL, version INTEGER NOT NULL, card TEXT NOT NULL, PRIMARY KEY(id,version));
       CREATE TABLE IF NOT EXISTS embeddings(content_key TEXT PRIMARY KEY, vector TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS scene_approvals(project TEXT NOT NULL, version INTEGER NOT NULL,
+        receipt TEXT NOT NULL, PRIMARY KEY(project,version));
     `);
   }
   create(project) {
@@ -108,6 +110,49 @@ export class Repository {
   }
   putVector(key, vec) {
     this.db.prepare('INSERT OR REPLACE INTO embeddings VALUES(?,?)').run(key, JSON.stringify(vec));
+  }
+  approval(id, version) {
+    const row = this.db
+      .prepare('SELECT receipt FROM scene_approvals WHERE project=? AND version=?')
+      .get(id, version);
+    return row ? JSON.parse(row.receipt) : null;
+  }
+  approvals(id) {
+    return this.db
+      .prepare('SELECT receipt FROM scene_approvals WHERE project=? ORDER BY version DESC')
+      .all(id)
+      .map((row) => JSON.parse(row.receipt));
+  }
+  putApproval(receipt) {
+    this.db
+      .prepare('INSERT INTO scene_approvals VALUES(?,?,?)')
+      .run(receipt.projectId, receipt.sceneVersion, JSON.stringify(receipt));
+  }
+  archiveLegacyApprovals() {
+    for (const { id, status } of this.list()) {
+      if (status !== 'complete') continue;
+      this.transaction(() => {
+        const p = this.get(id),
+          version = p.reviewedVersion;
+        if (
+          !p.witness ||
+          !version ||
+          p.scene?.version !== version ||
+          p.witness.version !== version ||
+          this.approval(id, version)
+        )
+          return;
+        // Older releases kept just the latest witness. Label this snapshot's provenance explicitly.
+        this.putApproval({
+          projectId: id,
+          sceneVersion: version,
+          sceneUrl: this.saveFile(Buffer.from(JSON.stringify(p.scene)), 'application/json'),
+          witness: p.witness,
+          approvedAt: p.events.findLast((e) => e.kind === 'review')?.time ?? null,
+          legacy: true,
+        });
+      });
+    }
   }
   close() {
     this.db.close();

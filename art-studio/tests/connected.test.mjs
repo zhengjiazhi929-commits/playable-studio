@@ -74,7 +74,12 @@ function makeGateway({ repeatFailure }) {
           sceneNotes: ['保留烤箱前通道'],
           acceptance: ['烤箱门为独立模型'],
         };
-      else if (Array.isArray(payload.issues))
+      else if (payload.request && Array.isArray(payload.candidates)) {
+        const card = payload.candidates.find((c) => c.name === payload.request.name);
+        output = card
+          ? { decision: 'reuse', id: card.id, reason: '候选柜台信息符合该项。' }
+          : { decision: 'new', reason: '缺少候选。' };
+      } else if (Array.isArray(payload.issues))
         output = { step: 'model', reason: '本次模型遗漏已经拆出的炉门，请重新生成有独立炉门的 GLB。' };
       else if (payload.asset && payload.styleVersion)
         output = { description: '圆角、珊瑚色搪瓷、烟灰玻璃、暖白色把手。主体与可动炉门分开。' };
@@ -232,7 +237,15 @@ test('connected workflow resumes after restart, repairs a GLB and joins the save
   const { remote, studio, library, projectPath, api, state, conceptJob, originalAnchor } = await scenario(t, {
     repeatFailure: false,
   });
-  const p = await state((p) => p.status === 'review', '返修后进入人工美术验收');
+  const reviewed = (version) =>
+    state((p) => {
+      const candidate = p.spec.assets.find((a) => a.id === 'oven')?.modelCandidate;
+      return candidate?.status === 'pending' && candidate.version === version;
+    }, '等待人工检查候选 v' + version);
+  const first = await reviewed(1);
+  assert.equal(first.scene.objects.find((o) => o.assetKey === 'oven').modelUrl, null);
+  assert.ok(!studio.repo.cards().some((c) => c.id === first.id + '-oven'));
+  assert.equal(first.tasks.find((t) => t.key === 'review:oven').status, 'blocked');
   assert.deepEqual(remote.unexpected, []);
   assert.deepEqual(
     remote.submissions.map((j) => j.stage),
@@ -253,8 +266,35 @@ test('connected workflow resumes after restart, repairs a GLB and joins the save
   );
   assert.ok(firstModel.key && secondModel.key && firstModel.key !== secondModel.key);
   assert.match(secondModel.request.asset.repair, /door|炉门/);
-  assert.equal(p.artifacts.filter((f) => f.kind === 'model' && f.assetKey === 'oven').length, 2);
-  assert.equal(p.events.filter((e) => e.kind === 'repair').length, 1);
+  assert.equal(first.artifacts.filter((f) => f.kind === 'model' && f.assetKey === 'oven').length, 2);
+  assert.equal(first.events.filter((e) => e.kind === 'repair').length, 1);
+
+  const feedback = '机身改成蓝色，保留独立炉门。';
+  await api(projectPath + '/model-review', 'POST', {
+    assetKey: 'oven',
+    version: 1,
+    decision: 'revise',
+    feedback,
+  });
+  const second = await reviewed(2);
+  const revised = remote.submissions.slice(4);
+  assert.deepEqual(
+    revised.map((j) => j.stage),
+    ['concept', 'segment', 'model'],
+  );
+  assert.deepEqual(
+    revised[0].request.inputs.map((f) => f.role),
+    ['reference', 'concept'],
+  );
+  assert.ok(
+    revised.every((j) => j.request.instructions.includes(feedback) && j.request.asset.reviewedVersion === 1),
+  );
+  assert.equal(new Set(remote.submissions.map((j) => j.key)).size, remote.submissions.length);
+  assert.equal(second.scene.objects.find((o) => o.assetKey === 'oven').modelUrl, null);
+  assert.ok(!studio.repo.cards().some((c) => c.id === first.id + '-oven'));
+  await api(projectPath + '/model-review', 'POST', { assetKey: 'oven', version: 2, decision: 'approve' });
+  const p = await state((p) => p.status === 'review', '外观通过后场景进入验收');
+  assert.equal(studio.repo.cards().find((c) => c.id === first.id + '-oven').approval.candidateVersion, 2);
   assert.ok(remote.embeddingInputs.length);
   const briefChat = remote.chats.find((c) => Array.isArray(c.messages.at(-1).content));
   assert.ok(briefChat.messages.at(-1).content.some((c) => c.image_url?.url === dataURL(ref)));

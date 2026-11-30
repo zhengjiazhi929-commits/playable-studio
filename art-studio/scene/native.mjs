@@ -15,7 +15,7 @@ export function cameraRotation(camera) {
 }
 export function eulerRotation(angles) {
   const [x, y, z] = angles.map(value => value * Math.PI / 180);
-  return new Quaternion().setFromEuler(new Euler(x, y, z, 'YXZ')).toArray();
+  return new Quaternion().setFromEuler(new Euler(x, y, z, 'YZX')).toArray();
 }
 
 const ref = __id__ => ({ __id__ });
@@ -31,7 +31,7 @@ export function buildNativeScene(scene, sceneUuid) {
   const put = record => records.push(record) - 1;
   function node(parent, name, key, position = [0, 0, 0], orientation = [0, 0, 0, 1]) {
     const [x, y, z, w] = orientation;
-    const euler = new Euler().setFromQuaternion(new Quaternion(x, y, z, w), 'YXZ');
+    const euler = new Euler().setFromQuaternion(new Quaternion(x, y, z, w), 'YZX');
     const id = put({ __type__: 'cc.Node', _name: name, _objFlags: 0, _parent: ref(parent), _children: [], _active: true,
       _components: [], _prefab: null, _lpos: vec(position), _lscale: vec([1, 1, 1]), _layer: 1073741824,
       _lrot: { __type__: 'cc.Quat', x, y, z, w }, _euler: vec([euler.x, euler.y, euler.z].map(rad => rad * 180 / Math.PI)),
@@ -46,7 +46,8 @@ export function buildNativeScene(scene, sceneUuid) {
   }
   const stage = node(1, 'Studio Objects', 'objects');
   for (const item of scene.objects) {
-    const slot = node(stage, item.name, 'slot/' + item.id, [item.x, 0, item.z], eulerRotation([0, item.rotation, 0]));
+    const slot = node(stage, item.name, 'slot/' + item.id, [item.x, item.engineTransform?.y ?? 0, item.z], eulerRotation(item.engineTransform?.euler || [0, item.rotation, 0]));
+    if (item.engineTransform) records[slot]._lscale = vec(item.engineTransform.scale);
     const visual = node(slot, 'Studio Visual', 'visual/' + item.id);
     const cube = node(visual, 'Placeholder', 'cube/' + item.id, [0, 0.5, 0]);
     component(cube, 'cc.MeshRenderer', {

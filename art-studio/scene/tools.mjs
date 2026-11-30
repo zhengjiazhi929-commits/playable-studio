@@ -1,3 +1,4 @@
+import { sceneItemsFor } from '../core/spec.mjs';
 import { createCocosPackage } from './export.mjs';
 
 const MAX_OBJECTS = 96;
@@ -76,6 +77,7 @@ export function planScene(spec) {
     if (asset?.z != null) coordinate(asset.z, 'Z');
     if (asset?.x != null && asset?.z != null) occupied.push({ x: asset.x, z: asset.z });
   }
+  const items = new Map(sceneItemsFor(spec).map(item => [item.assetKey,item]));
   const notes = Array.isArray(spec.sceneNotes) ? spec.sceneNotes.filter(line => typeof line === 'string') : [];
   const clauses = notes.join('。').split(/[。；;，,\n]/);
   for (const asset of spec.assets) {
@@ -88,9 +90,10 @@ export function planScene(spec) {
       throw problem(`实例数必须为正整数，场景最多支持 ${MAX_OBJECTS} 个物体。`);
     }
     const name = String(asset.name ?? asset.id);
-    const hint = layoutHint(asset, spec.assets, clauses);
+    const item = items.get(asset.id);
+    const hint = layoutHint(asset, spec.assets, [...item.layoutNotes.map(note => asset.name + ' ' + note), ...clauses]);
     for (let index = 0; index < count; index++) {
-      const id = `${asset.id}--${index + 1}`;
+      const id = item.instanceIds[index];
       const position = placeSlot(asset, index, hint, occupied);
       objects.push({
         id, assetKey: asset.id, name: count === 1 ? name : `${name} ${index + 1}`,
@@ -148,7 +151,16 @@ export function patchScene(scene, expectedVersion, changes) {
     for (const key of fields) patch[key] = key === 'rotation' ? angle(change[key]) : coordinate(change[key], key.toUpperCase());
     patches.set(change.id, patch);
   }
-  const objects = scene.objects.map(object => patches.has(object.id) ? { ...object, ...patches.get(object.id) } : object);
+  const objects = scene.objects.map(object => {
+    if(!patches.has(object.id)) return object;
+    const patch=patches.get(object.id);
+    const updated={...object,...patch};
+    if(object.engineTransform && patch.rotation!==undefined){
+      const [x,,z]=object.engineTransform.euler;
+      updated.engineTransform={...object.engineTransform,euler:[x,patch.rotation,z]};
+    }
+    return updated;
+  });
   if (objects.every((object, index) => ['x', 'z', 'rotation'].every(key => object[key] === scene.objects[index][key]))) return scene;
   return { ...scene, version: scene.version + 1, objects };
 }
@@ -156,4 +168,21 @@ export function patchScene(scene, expectedVersion, changes) {
 export async function exportScene({ scene, title, loadModel }) {
   if (!scene?.objects?.length || scene.objects.length > MAX_OBJECTS) throw problem('尚无可导出的场景。');
   return createCocosPackage(scene, String(title || '美术场景'), loadModel);
+}
+
+const floorProps = new Set(['counter','shelf','oven','fridge','table','chair','cabinet','sofa','柜台','货架','烤箱','冰箱','餐桌','椅子']);
+export function layoutConflicts(scene, spec) {
+  // Only flag coincident floor-standing props. Props placed on surfaces may share X/Z.
+  const result = [];
+  const objects = (scene.objects || []).filter(o => floorProps.has(o.kind));
+  for (let i = 0; i < objects.length; i++) {
+    const a = objects[i];
+    for (const b of objects.slice(i + 1)) {
+      if (Math.hypot(a.x - b.x, a.z - b.z) >= 0.08) continue;
+      if (spec.overlapPairs?.some(pair => pair.length === 2 &&
+        ((pair[0] === a.assetKey && pair[1] === b.assetKey) || (pair[1] === a.assetKey && pair[0] === b.assetKey)))) continue;
+      result.push(a.id + ' 与 ' + b.id + ' 的大型道具位置重合。');
+    }
+  }
+  return result;
 }
