@@ -1,0 +1,325 @@
+import { readFileSync } from 'node:fs';
+import { imageUpload } from '../storage/files.mjs';
+import { AssetSearch } from '../assets/search.mjs';
+import { seedCatalog } from '../assets/catalog.mjs';
+import { makeReference } from '../capabilities/tools/model-production/tools.mjs';
+import { createArtProvider } from '../capabilities/tools/model-production/provider.mjs';
+import { ModelProductionAgent } from '../agents/model-3d/production.mjs';
+import { migrateLegacyModelReviews } from '../review/model-review.mjs';
+import { expand, runPlanningTask, resolveMatch } from '../workflows/production.mjs';
+import { reviewModel, replaceFailedAsset } from '../workflows/model-production.mjs';
+import { SceneProduction } from '../workflows/scene-production.mjs';
+import { assetRow, done, getTask, recompute, task } from './task-state.mjs';
+import { taskContext } from './context.mjs';
+import { assertTaskAllowed, PROVIDER_LIMIT } from './tool-policy.mjs';
+import { problem } from './errors.mjs';
+import { log, newId, now } from './events.mjs';
+
+const styleSkill = readFileSync(
+  new URL('../capabilities/skills/company-art-style/SKILL.md', import.meta.url),
+  'utf8',
+);
+
+export class Harness {
+  constructor(repository, env = process.env, options = {}) {
+    this.repo = repository;
+    this.env = env;
+    this.search = options.search || new AssetSearch(repository, env);
+    this.provider =
+      options.provider ||
+      (env.STUDIO_ART_URL && env.STUDIO_ART_KEY
+        ? createArtProvider({ baseUrl: env.STUDIO_ART_URL, apiKey: env.STUDIO_ART_KEY })
+        : null);
+    this.active = new Map();
+    this.closed = false;
+    this.pumping = false;
+    this.nextTimer = null;
+    this.pollMs = options.pollMs ?? 3000;
+    this.integration = {
+      model: Boolean(env.STUDIO_MODEL_URL && env.STUDIO_MODEL_KEY && env.STUDIO_MODEL),
+      embedding: Boolean(this.search.remote || process.platform === 'darwin'),
+      art: Boolean(this.provider),
+      engine: Boolean(env.STUDIO_ENGINE_MCP_URL),
+    };
+    this.modelAgent = new ModelProductionAgent(repository, env, this.provider, this.pollMs);
+    this.sceneProduction = new SceneProduction(repository, env, this.integration, () => this.kick());
+  }
+
+  seed() {
+    return seedCatalog(this.repo);
+  }
+  create(input) {
+    const title = String(input.title || '').trim(),
+      brief = String(input.brief || '').trim();
+    if (!title || title.length > 100 || !brief || brief.length > 24000)
+      throw problem(400, '请填写项目名称（1–100 字）和制作需求（1–24000 字）。');
+    const mode = input.mode ?? 'local';
+    if (!['local', 'connected'].includes(mode)) throw problem(400, '未知运行模式。');
+    let references = [];
+    if (input.reference) {
+      const f = imageUpload(input.reference);
+      references = [
+        {
+          name: String(input.reference.name || '项目参考图').slice(0, 120),
+          url: this.repo.saveFile(f.bytes, f.mime),
+          source: 'user',
+        },
+      ];
+    } else if (mode === 'local') {
+      const f = makeReference();
+      references = [
+        { name: '本地器型参考（流程样例）', url: this.repo.saveFile(f.bytes, f.mime), source: 'fixture' },
+      ];
+    }
+    const styleVersion = String(input.styleVersion || (mode === 'local' ? 'local-fixture-v1' : ''))
+      .trim()
+      .slice(0, 120);
+    const p = {
+      id: newId(),
+      title,
+      brief,
+      mode,
+      references,
+      engineManaged: mode === 'connected' && this.integration.engine,
+      styleVersion,
+      styleRules: styleSkill + '\n' + String(input.styleRules || '').slice(0, 3000),
+      status: 'draft',
+      createdAt: now(),
+      updatedAt: now(),
+      spec: { summary: '', assets: [] },
+      tasks: [],
+      events: [],
+      scene: null,
+      artifacts: [],
+      reviewedVersion: null,
+    };
+    log(p, 'project', '项目已创建；玩法开发为后续模块。');
+    return this.repo.create(p);
+  }
+  start(id) {
+    const p = this.repo.change(id, (p) => {
+      if (p.status !== 'draft') return;
+      if (p.mode === 'connected' && (!p.references.some((r) => r.source === 'user') || !p.styleVersion))
+        throw problem(422, '公司模式需要上传公司参考图并填写风格包版本。');
+      if (p.mode === 'connected' && !this.integration.model)
+        throw problem(409, '公司模型网关未就绪。可先运行本地样例。');
+      p.tasks = [task('parse')];
+      p.status = 'running';
+      log(p, 'run', '制作规划 Agent 开始处理需求。');
+    });
+    this.kick();
+    return p;
+  }
+  recover() {
+    for (const s of this.repo.list().filter((p) => ['running', 'attention', 'review'].includes(p.status)))
+      this.repo.change(s.id, (p) => {
+        if (p.tasks.some((t) => t.key === 'match')) {
+          p.tasks = p.tasks.filter((t) => t.key !== 'match');
+          if (done(getTask(p, 'parse'))) {
+            expand(p);
+          }
+        }
+        if (done(getTask(p, 'parse'))) migrateLegacyModelReviews(p, this.repo);
+        for (const t of p.tasks)
+          if (t.status === 'running') {
+            t.status = 'queued';
+            log(p, 'resume', '已恢复中断的任务，沿用原请求标识。', t.key);
+          }
+        recompute(p);
+      });
+    this.kick();
+  }
+  kick(delay = 0) {
+    if (this.closed) return;
+    if (delay > 0 && this.nextTimer) return;
+    if (delay === 0 && this.nextTimer) {
+      clearTimeout(this.nextTimer);
+      this.nextTimer = null;
+    }
+    if (this.nextTimer) return;
+    this.nextTimer = setTimeout(() => {
+      this.nextTimer = null;
+      this.pump();
+    }, delay);
+    this.nextTimer.unref?.();
+  }
+  pump() {
+    if (this.closed || this.pumping) return;
+    this.pumping = true;
+    let next = Infinity;
+    try {
+      for (const s of this.repo.list().filter((p) => p.status === 'running')) {
+        const p = this.repo.get(s.id);
+        for (const t of p.tasks) {
+          if (this.active.size >= 4) break;
+          const k = s.id + '/' + t.key;
+          if (
+            this.active.has(k) ||
+            !['waiting', 'queued'].includes(t.status) ||
+            !t.deps.every((d) => done(getTask(p, d)))
+          )
+            continue;
+          // Only one asset may write to a project's editor at a time. Model jobs remain independent.
+          if (
+            t.op === 'place' &&
+            this.usesEditor(p) &&
+            [...this.active.keys()].some((key) => key.startsWith(s.id + '/place:'))
+          )
+            continue;
+          if ((t.nextAt || 0) > Date.now()) {
+            next = Math.min(next, t.nextAt - Date.now());
+            continue;
+          }
+          const claimed = this.repo.change(s.id, (st) => {
+            const item = getTask(st, t.key);
+            item.status = 'running';
+            item.attempt++;
+            item.startedAt ??= now();
+            item.beganPollingAt ??= Date.now();
+          });
+          const run = this.run(claimed, t.key)
+            .catch((e) => {
+              console.error('任务状态写入失败', e.message);
+            })
+            .finally(() => {
+              this.active.delete(k);
+              this.kick();
+            });
+          this.active.set(k, run);
+        }
+      }
+    } finally {
+      this.pumping = false;
+    }
+    if (Number.isFinite(next)) this.kick(Math.max(1, next));
+  }
+  async settle() {
+    this.closed = true;
+    clearTimeout(this.nextTimer);
+    await Promise.allSettled([...this.active.values()]);
+  }
+  context(p, t) {
+    return taskContext(p, t);
+  }
+  async run(snapshot, key) {
+    const t = getTask(snapshot, key),
+      id = snapshot.id;
+    try {
+      assertTaskAllowed(snapshot, t);
+      const context = this.context(snapshot, t);
+      this.repo.change(id, (p) => {
+        const current = getTask(p, key);
+        current.context = context;
+        if (!t.remote?.id) log(p, 'tool', 'Harness 已校验角色、依赖和输入。', key);
+      });
+      const update = await this.action(snapshot, t);
+      this.repo.change(id, (p) => {
+        const current = getTask(p, key);
+        update(p, current);
+        recompute(p);
+      });
+    } catch (error) {
+      this.repo.change(id, (p) => {
+        const current = getTask(p, key);
+        current.error = String(error.message || error).slice(0, 650);
+        current.status = [403, 409, 422, 503].includes(error.status) ? 'blocked' : 'failed';
+        log(p, 'error', current.error, key);
+        recompute(p);
+      });
+    }
+  }
+  async action(p, t) {
+    switch (t.role) {
+      case 'main':
+        return runPlanningTask(p, t, this.search, this.env);
+      case 'art':
+        return this.modelAgent.execute(p, t);
+      case 'scene':
+        return this.sceneProduction.execute(p, t);
+      default:
+        throw problem(403, '未注册的角色。');
+    }
+  }
+
+  resolve(id, input) {
+    const project = resolveMatch(this.repo, id, input);
+    this.kick();
+    return project;
+  }
+
+  retry(id, key) {
+    const p = this.repo.change(id, (p) => {
+      if (key === 'match') {
+        // Compatibility with clients which retry the former project-wide task.
+        const retryable = p.tasks.filter(
+          (item) =>
+            item.op === 'match' &&
+            ['failed', 'blocked'].includes(item.status) &&
+            assetRow(p, item)?.match?.status !== 'review',
+        );
+        if (!retryable.length) throw problem(409, '没有可重试的检索；候选待确认时请先作出选择。');
+        for (const item of retryable) {
+          item.status = 'queued';
+          item.error = null;
+          item.nextAt = 0;
+        }
+        log(p, 'retry', '已重试中断的单项检索。', key);
+        recompute(p);
+        return;
+      }
+      const t = getTask(p, key);
+      if (!t || !['failed', 'blocked'].includes(t.status))
+        throw problem(409, '只有失败或阻塞的任务可以重试。');
+      if (t.op === 'review') throw problem(409, '请在模型验收接口提交采用、返修或人工补交决定。');
+      if (t.op === 'match' && assetRow(p, t)?.match?.status === 'review')
+        throw problem(409, '请先处理待确认的资产匹配。');
+      if (t.terminalFailure) {
+        if (t.repairs >= PROVIDER_LIMIT - 1)
+          throw problem(422, '该任务已达到生成次数上限，请人工处理供应商问题。');
+        t.remote = null;
+        t.requestKey = null;
+        t.repairs++;
+        t.terminalFailure = false;
+      }
+      t.status = 'queued';
+      t.error = null;
+      t.nextAt = 0;
+      t.beganPollingAt = null;
+      log(p, 'retry', '人工发起重试，已知的供应商任务将继续查询。', key);
+      recompute(p);
+    });
+    this.kick();
+    return p;
+  }
+  reviewModel(id, input) {
+    const project = reviewModel(this.repo, id, input);
+    this.kick();
+    return project;
+  }
+
+  replaceFailedAsset(id, input) {
+    const project = replaceFailedAsset(this.repo, id, input);
+    this.kick();
+    return project;
+  }
+
+  usesEditor(project) {
+    return this.sceneProduction.usesEditor(project);
+  }
+
+  withEditor(id, work) {
+    return this.sceneProduction.withEditor(id, work);
+  }
+
+  editEngine(id, input) {
+    return this.sceneProduction.editEngine(id, input);
+  }
+
+  manualScene(id, input) {
+    return this.sceneProduction.manualScene(id, input);
+  }
+
+  approve(id, input) {
+    return this.sceneProduction.approve(id, input);
+  }
+}

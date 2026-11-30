@@ -1,0 +1,142 @@
+import { DatabaseSync } from 'node:sqlite';
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { problem } from '../core/errors.mjs';
+import { now } from '../core/events.mjs';
+import { readFile, saveFile } from './files.mjs';
+
+export { problem } from '../core/errors.mjs';
+export { now, newId, log } from '../core/events.mjs';
+export { imageUpload } from './files.mjs';
+
+export class Repository {
+  constructor(directory) {
+    this.directory = directory;
+    this.blobs = join(directory, 'blobs');
+    mkdirSync(this.blobs, { recursive: true });
+    this.db = new DatabaseSync(join(directory, 'studio.sqlite'));
+    this.db.exec(`
+      PRAGMA journal_mode=WAL;
+      PRAGMA busy_timeout=5000;
+      CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, state TEXT NOT NULL, updated_at TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS files(hash TEXT PRIMARY KEY, mime TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS assets(id TEXT NOT NULL, version INTEGER NOT NULL, card TEXT NOT NULL, PRIMARY KEY(id,version));
+      CREATE TABLE IF NOT EXISTS embeddings(content_key TEXT PRIMARY KEY, vector TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS scene_approvals(project TEXT NOT NULL, version INTEGER NOT NULL,
+        receipt TEXT NOT NULL, PRIMARY KEY(project,version));
+    `);
+  }
+  create(project) {
+    this.db
+      .prepare('INSERT INTO projects VALUES(?,?,?)')
+      .run(project.id, JSON.stringify(project), project.updatedAt);
+    return project;
+  }
+  get(id) {
+    const row = this.db.prepare('SELECT state FROM projects WHERE id=?').get(id);
+    if (!row) throw problem(404, '找不到该项目。');
+    return JSON.parse(row.state);
+  }
+  list() {
+    return this.db
+      .prepare('SELECT state FROM projects ORDER BY updated_at DESC')
+      .all()
+      .map((row) => {
+        const { id, title, status, mode, updatedAt } = JSON.parse(row.state);
+        return { id, title, status, mode, updatedAt };
+      });
+  }
+  change(id, edit) {
+    return this.transaction(() => {
+      const p = this.get(id);
+      edit(p);
+      p.updatedAt = now();
+      this.db
+        .prepare('UPDATE projects SET state=?,updated_at=? WHERE id=?')
+        .run(JSON.stringify(p), p.updatedAt, id);
+      return p;
+    });
+  }
+  transaction(work) {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = work();
+      this.db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+  saveFile(bytes, mime) {
+    return saveFile(this.db, this.blobs, bytes, mime);
+  }
+  file(url) {
+    return readFile(this.db, this.blobs, url);
+  }
+  putCard(card) {
+    this.db
+      .prepare('INSERT OR IGNORE INTO assets VALUES(?,?,?)')
+      .run(card.id, card.version, JSON.stringify(card));
+    return card;
+  }
+  cards() {
+    return this.db
+      .prepare('SELECT card FROM assets ORDER BY id, version DESC')
+      .all()
+      .map((r) => JSON.parse(r.card));
+  }
+  vector(key) {
+    const row = this.db.prepare('SELECT vector FROM embeddings WHERE content_key=?').get(key);
+    return row ? JSON.parse(row.vector) : null;
+  }
+  putVector(key, vec) {
+    this.db.prepare('INSERT OR REPLACE INTO embeddings VALUES(?,?)').run(key, JSON.stringify(vec));
+  }
+  approval(id, version) {
+    const row = this.db
+      .prepare('SELECT receipt FROM scene_approvals WHERE project=? AND version=?')
+      .get(id, version);
+    return row ? JSON.parse(row.receipt) : null;
+  }
+  approvals(id) {
+    return this.db
+      .prepare('SELECT receipt FROM scene_approvals WHERE project=? ORDER BY version DESC')
+      .all(id)
+      .map((row) => JSON.parse(row.receipt));
+  }
+  putApproval(receipt) {
+    this.db
+      .prepare('INSERT INTO scene_approvals VALUES(?,?,?)')
+      .run(receipt.projectId, receipt.sceneVersion, JSON.stringify(receipt));
+  }
+  archiveLegacyApprovals() {
+    for (const { id, status } of this.list()) {
+      if (status !== 'complete') continue;
+      this.transaction(() => {
+        const p = this.get(id),
+          version = p.reviewedVersion;
+        if (
+          !p.witness ||
+          !version ||
+          p.scene?.version !== version ||
+          p.witness.version !== version ||
+          this.approval(id, version)
+        )
+          return;
+        // Older releases kept just the latest witness. Label this snapshot's provenance explicitly.
+        this.putApproval({
+          projectId: id,
+          sceneVersion: version,
+          sceneUrl: this.saveFile(Buffer.from(JSON.stringify(p.scene)), 'application/json'),
+          witness: p.witness,
+          approvedAt: p.events.findLast((e) => e.kind === 'review')?.time ?? null,
+          legacy: true,
+        });
+      });
+    }
+  }
+  close() {
+    this.db.close();
+  }
+}

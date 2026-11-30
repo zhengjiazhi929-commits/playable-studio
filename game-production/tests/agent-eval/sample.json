@@ -1,0 +1,10 @@
+[
+  {
+    "title": "烘焙厨房（示例标注）",
+    "brief": "一张柜台，两台烤箱，炉门可独立打开。",
+    "expectedAssets": [
+      { "name": "柜台", "instances": 1, "parts": ["body"] },
+      { "name": "烤箱", "instances": 2, "parts": ["body", "door"] }
+    ]
+  }
+]

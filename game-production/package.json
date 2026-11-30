@@ -7,9 +7,10 @@
     "node": ">=22.13.0"
   },
   "scripts": {
-    "start": "node server.mjs",
-    "test": "node --test tests/*.test.mjs model-production/*.test.mjs scene/*.test.mjs",
-    "test:browser": "node tests/browser-smoke.mjs"
+    "start": "node apps/api/server.mjs",
+    "test": "node --test tests/unit/*.test.mjs tests/integration/*.test.mjs tests/agent-eval/*.test.mjs",
+    "test:browser": "node tests/e2e/browser-smoke.mjs",
+    "test:eval": "node --test tests/agent-eval/*.test.mjs"
   },
   "dependencies": {
     "@gltf-transform/core": "^4.5.1",

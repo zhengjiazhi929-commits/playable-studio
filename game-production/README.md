@@ -18,6 +18,19 @@ npm start
 
 本地模式用规则解析中文，生成可查看、可导入的程序化道具以验证流程。公司美术效果要用真实参考图和真实生成服务验收。对词表以外的物品，本地模式可以在需求末尾写一行「资产：甜点盘、吐司篮」。这类物件使用通用占位造型。
 
+## 源码导航
+
+| 目录 | 内容 |
+| --- | --- |
+| [apps/api](./apps/api/) · [apps/web](./apps/web/) | 后端入口及项目、资产接口；工作台页面和三维预览。 |
+| [agents](./agents/) | 制作规划、模型制作和地编的决策与执行。玩法开发角色预留。 |
+| [workflows](./workflows/) · [core](./core/) | 项目、单模型和场景的生产顺序；调度、任务状态、角色上下文、工具约束和事件。 |
+| [capabilities](./capabilities/) | 文档、媒体与场景工具，公司风格 Skill，模型网关与 Cocos MCP 客户端及编辑器扩展。 |
+| [assets](./assets/) | 上传模型、版本目录、Embedding 及候选检索。规划 Agent 决定复用版本，地编按版本把模型装入实例。 |
+| [review](./review/) | 单模型的美术意见与返修，场景实例核对、截图与验收留档。 |
+| [storage](./storage/) | SQLite 保存项目和资产卡等记录；模型文件和图片按内容哈希保存在本机。 |
+| [tests](./tests/) | 单元、跨模块、浏览器端到端测试及制作规划评估。 |
+
 ## 制作流程
 
 | 负责人 | 输入与职责 | 产物 |
@@ -73,7 +86,7 @@ npm start
 
 ### 连接编辑器
 
-仓库提供 Cocos Creator 3.8 扩展。将 `engine/cocos-studio-bridge/` 复制为目标工程的 `extensions/studio-scene-bridge/`，在扩展管理器启用，打开已保存的目标场景，从扩展菜单选择「启动美术地编 MCP」。工作台的 `STUDIO_ENGINE_MCP_URL` 填 `http://127.0.0.1:4396/mcp`。如设置令牌，应让编辑器进程和工作台读取同一 `STUDIO_ENGINE_MCP_KEY`。扩展仅监听本机。安装与启用由目标工程负责人执行。
+仓库提供 Cocos Creator 3.8 扩展。将 `capabilities/mcp/cocos-studio-bridge/` 复制为目标工程的 `extensions/studio-scene-bridge/`，在扩展管理器启用，打开已保存的目标场景，从扩展菜单选择「启动美术地编 MCP」。工作台的 `STUDIO_ENGINE_MCP_URL` 填 `http://127.0.0.1:4396/mcp`。如设置令牌，应让编辑器进程和工作台读取同一 `STUDIO_ENGINE_MCP_KEY`。扩展仅监听本机。安装与启用由目标工程负责人执行。
 
 地编依次通过 `art_read_scene` 读取现场、`art_edit_scene` 提交带预期版本的局部修改，再读回保存结果并用 `art_capture_camera` 截取目标镜头。后端会校验可修改实例、镜头与灯光的授权范围。人工手调采用仅需读取和截图。Unity 需另配实现相同工具的桥；仓库内的原生扩展与工程导出面向 Cocos。
 
@@ -84,5 +97,7 @@ npm test
 ```
 
 测试覆盖模型和分件产物、工具协议、资产混合复用、场景替换、版本冲突、人工验收、持久化和工程导出。浏览器回归使用临时数据库，运行 `npx playwright install chromium` 后执行 `npm run test:browser`；也可以用 `CHROME_PATH` 指向本机 Chrome 可执行文件。
+
+运行 `npm run test:eval` 可核对本地规划提取出的物件、数量及分件。仓库附带一个示例；团队可用原需求和美术从成品整理的标注替换它。见[评估说明](./tests/agent-eval/README.md)。
 
 首页的烘焙厨房插画由 ImageGen 为示例入口生成。实际场景预览来自本次生产管线输出的 GLB。
