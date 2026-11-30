@@ -70,8 +70,8 @@ npm start
 | `STUDIO_EMBEDDING_MODEL` | 公司项目通过同一网关的 `POST embeddings` 生成查询和资产卡片向量。留空时使用本机可用的语义检索模型。 |
 | `STUDIO_ART_URL`、`STUDIO_ART_KEY` | 公司媒体适配器。支持概念图、组件拆分和图生 3D 三种任务，使用下述协议。 |
 | `STUDIO_ENGINE_MCP_URL`、`STUDIO_ENGINE_MCP_KEY` | 可选的编辑器 HTTP MCP 地址和令牌。公司模式配置桥后，制作任务会自动连接已运行的桥，先搭占位场景，正式模型就绪后绑定。 |
-| `STUDIO_COCOS_MCP_URL`、`STUDIO_UNITY_MCP_URL` | 分别指向目标编辑器。在创建项目的 HTTP 请求中传 `engine: "cocos"` 或 `"unity"`，项目会保存选择。已有项目默认使用 Cocos，继续兼容原来的 `STUDIO_ENGINE_MCP_URL`。公司模式显式选择的引擎须有对应地址。本地模式仍通过 `POST /engine-sync` 显式同步。 |
-| `STUDIO_COCOS_MCP_KEY`、`STUDIO_UNITY_MCP_KEY` | 可选的各引擎令牌。未单独设置时沿用通用令牌。 |
+| `STUDIO_COCOS_MCP_URL`、`STUDIO_UNITY_MCP_URL` | 工作台内置两个本机地址，可以直接查看连接状态或手动同步。使用自定义地址，或需要公司项目自动通过引擎制作场景时，填写对应引擎的地址。创建项目时选择的引擎会保存在项目中。 |
+| `STUDIO_COCOS_MCP_KEY`、`STUDIO_UNITY_MCP_KEY` | 可选的各引擎令牌。显式指定地址时也可沿用通用令牌。默认端口只使用对应引擎的专用令牌。 |
 
 公司模式新建项目时需选参考图、填写风格版本，可以贴公司规范。示例图仅作演示。上游厂商协议有差异，具体厂商接入需在公司侧适配。测试包含模拟网关；真实公司凭证和原生编辑器联调仍需在目标环境完成。
 
@@ -140,9 +140,17 @@ npm start
 
 ### 连接编辑器
 
-仓库提供 Cocos Creator 3.8 扩展。将 `capabilities/mcp/cocos-studio-bridge/` 复制为目标工程的 `extensions/studio-scene-bridge/`，在扩展管理器启用，打开已保存的目标场景，从扩展菜单选择「启动美术地编 MCP」。工作台的 `STUDIO_ENGINE_MCP_URL` 填 `http://127.0.0.1:4396/mcp`。如设置令牌，应让编辑器进程和工作台读取同一 `STUDIO_ENGINE_MCP_KEY`。扩展仅监听本机。安装与启用由目标工程负责人执行。
+本地工作台会检测同一台电脑上的 Cocos（4396 端口）和 Unity（4397 端口）。桥接插件可以随团队工程或模板分发。平台导出的 Cocos 工程已包含插件。接入已有工程时，工程维护者在工作台仓库根目录选择一条命令运行，然后将生成的插件目录提交到游戏工程：
 
-Unity 6 在 Package Manager 选择 **Install package from disk**，打开 [Unity 桥的 package.json](./capabilities/mcp/unity-studio-bridge/package.json)。在工程里打开并保存目标场景，通过 **Tools → Playable Studio → Start Unity Bridge** 启动桥接。默认地址为 `http://127.0.0.1:4397/mcp`，填入工作台的 `STUDIO_UNITY_MCP_URL`。具体安装、原生测试命令见 [Unity 桥说明](./capabilities/mcp/unity-studio-bridge/README.md)。
+```sh
+npm run setup:editor -- cocos "/path/to/CocosProject"
+npm run setup:editor -- unity "/path/to/UnityProject"
+```
+
+- **Cocos Creator 3.8** 使用工程内的 `extensions/studio-scene-bridge/`。打开并保存目标场景，在扩展管理器启用插件后，选择「扩展 → 启动美术地编 MCP」。
+- **Unity 6** 使用工程内的 `Packages/com.playablestudio.scene-bridge/`。打开工程，将目标场景保存到 `Assets`，选择 **Tools → Playable Studio → Start Unity Bridge**。[Unity 桥说明](./capabilities/mcp/unity-studio-bridge/README.md)
+
+打开工作台的「服务连接」可查看插件的在线状态。连接检测只做握手。手动将当前工作台场景写入打开的工程时，在「地编 → 引擎现场」点「同步当前场景到引擎」，同步成功后可查看保存回执。
 
 两个引擎都通过 `art_read_scene` 读取现场、`art_edit_scene` 提交带预期版本的修改，再读回结果并用 `art_capture_camera` 截取目标镜头。后端校验本次可修改的对象、镜头与灯光。连接 Unity 时，编辑结果直接保存在所选工程的原生场景中；Unity 项目的 ZIP 提供整场景 GLB、独立模型和实例清单。Cocos 项目的 ZIP 另外包含可编辑的 Creator 工程。
 

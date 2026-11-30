@@ -1,4 +1,4 @@
-import { $, api, html, id, notice, pill, showDialog } from './ui.js';
+import { $, api, checkConnections, editorConnection, html, id, notice, pill, showDialog } from './ui.js';
 import { icon } from './icons.js';
 import { creation, wireCreation, libraryShell, wireLibrary } from './pages/forms.js';
 import { projectHTML, wireProject } from './pages/project.js';
@@ -51,6 +51,10 @@ function parts() {
 function menuLink(href, key, text, active, extra = '') {
   return `<a href="${href}" ${active ? 'aria-current="page"' : ''}>${icon(key)}<span>${html(text)}</span>${extra}</a>`;
 }
+async function refreshServices() {
+  Object.assign(services, await api('/api/status'));
+  contentUI?.updateEditorConnection?.();
+}
 function serviceInfo() {
   const providers = services.embeddingBackends;
   const separateProviders = providers && providers.local !== providers.connected;
@@ -64,16 +68,20 @@ function serviceInfo() {
         : '未配置',
   ]);
   if (separateProviders) rows.push(['公司项目向量检索', providers.connected]);
-  for (const engine of ['cocos', 'unity'])
+  const engines = ['cocos', 'unity'];
+  for (const engine of engines)
     rows.push([
       engine === 'cocos' ? 'Cocos Creator' : 'Unity',
-      services.editors?.[engine]?.configured || services.editors?.[engine] === true ? '已配置' : '未配置',
+      editorConnection(services, engine).label,
     ]);
   showDialog(
     '服务连接',
     '<dl class="connection-list">' +
       rows.map(([k, v]) => `<div><dt>${k}</dt><dd>${html(v)}</dd></div>`).join('') +
-      '</dl>',
+      '</dl>' +
+      (engines.some((engine) => editorConnection(services, engine).connected === false)
+        ? '<p>地编时打开目标工程并启动地编桥即可。团队可以在工程模板中预装地编桥。</p>'
+        : ''),
   );
 }
 function navHTML(p, tab, page) {
@@ -223,7 +231,7 @@ function render(p, token, carry, force = false) {
       contentUI = wireModels(p, refresh, state);
     } else if (tab === 'scene') {
       main.innerHTML = sceneHTML(p, services);
-      contentUI = wireScene(p, services, refresh, restore);
+      contentUI = wireScene(p, services, refresh, restore, refreshServices);
     } else {
       main.innerHTML = projectHTML(p, tab);
       contentUI = wireProject(p, refresh);
@@ -280,7 +288,10 @@ async function route() {
   try {
     if (page === 'p' && key) {
       routeTab = Object.hasOwn(sections, target) ? target : 'overview';
-      const p = await api('/api/projects/' + id(key));
+      const [p] = await Promise.all([
+        api('/api/projects/' + id(key)),
+        routeTab === 'scene' ? refreshServices().catch((error) => notice(error.message, true)) : undefined,
+      ]);
       if (sequence !== token) return;
       document.title = sections[routeTab] + ' · ' + p.title + ' · Playable Studio';
       render(p, token, null, true);
@@ -311,7 +322,7 @@ async function route() {
 }
 $('#studio-logo').innerHTML = icon('cube');
 nav.addEventListener('click', (e) => {
-  if (e.target.closest('[data-services]')) serviceInfo();
+  if (e.target.closest('[data-services]')) void checkConnections('服务连接', refreshServices, serviceInfo);
   if (e.target.closest('[data-nav-versions]')) {
     drawers();
     contentUI?.versions?.();
@@ -364,7 +375,7 @@ $('.skip').onclick = (e) => {
 };
 window.addEventListener('hashchange', route);
 try {
-  services = await api('/api/status');
+  await refreshServices();
 } catch (e) {
   notice(e.message, true);
 }

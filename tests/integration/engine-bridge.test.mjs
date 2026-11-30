@@ -5,7 +5,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { syncToEngine } from '../../capabilities/mcp/client/engine-bridge.mjs';
+import { probeEditors, syncToEngine } from '../../capabilities/mcp/client/engine-bridge.mjs';
 import { replaceAppearance } from '../../capabilities/tools/scene/tools.mjs';
 import { createStudio } from '../../apps/api/server.mjs';
 
@@ -22,6 +22,7 @@ async function mockAdapter(t, options = {}) {
     for await (const chunk of req) chunks.push(chunk);
     const msg = JSON.parse(Buffer.concat(chunks));
     state.calls.push({verb:req.method, headers:req.headers, ...msg});
+    if (state.rejectAuth) { res.writeHead(401).end(); return; }
     if (msg.method === 'notifications/initialized') {res.writeHead(202).end();return;}
     let result;
     if (msg.method === 'initialize') {
@@ -83,7 +84,41 @@ test('a Unity project uses its own endpoint and refuses a Cocos bridge before wr
   assert.deepEqual(wrongUnityEndpoint.calls.map(call => call.method), ['initialize']);
 });
 
-test('only explicit engine-sync connects, negotiates MCP and saves a matching receipt', async t => {
+test('default editor endpoints verify the expected peer, protect shared credentials and only sync on request', async t => {
+  const cocos = await mockAdapter(t, { bridgeName: 'studio-scene-bridge' });
+  const unity = await mockAdapter(t, { bridgeName: 'unity-studio-bridge' });
+  const peers = new Map([
+    ['http://127.0.0.1:4396/mcp', cocos.url],
+    ['http://127.0.0.1:4397/mcp', unity.url],
+  ]);
+  const fetchPeer = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', (url, options) => fetchPeer(peers.get(String(url)) || url, options));
+  const environment = { STUDIO_ENGINE_MCP_KEY: 'shared-remote-key', STUDIO_UNITY_MCP_KEY: 'unity-only' };
+  const status = await probeEditors(environment);
+  for (const [engine, peer] of Object.entries({cocos, unity})) {
+    assert.deepEqual(status[engine], { configured: true, explicit: false, connected: true });
+    assert.deepEqual(peer.calls.map(c => c.method), ['initialize', 'notifications/initialized', 'tools/list']);
+  }
+  assert.ok(cocos.calls.every(c => !c.headers.authorization));
+  assert.ok(unity.calls.every(c => c.headers.authorization === 'Bearer unity-only'));
+  const project = { id: 'manual', engine: 'unity', scene: { version: 1, objects: [] }};
+  assert.equal((await syncToEngine({ environment, project, repo: {} })).sceneVersion, 1);
+  assert.equal(unity.calls.at(-1).params.name, 'art_apply_scene');
+  cocos.bridgeName = 'unrelated-service';
+  unity.bridgeName = 'studio-scene-bridge';
+  assert.deepEqual(Object.values(await probeEditors(environment)).map(e => e.connected), [false, false]);
+  assert.equal(cocos.calls.at(-1).method, 'initialize');
+  assert.equal(unity.calls.at(-1).method, 'initialize');
+  const configured = { ...environment, STUDIO_COCOS_MCP_URL: cocos.url };
+  cocos.rejectAuth = true;
+  const denied = await probeEditors(configured);
+  assert.equal(denied.cocos.explicit, true);
+  assert.equal(denied.cocos.connected, false);
+  assert.match(denied.cocos.detail, /401/);
+  assert.equal(cocos.calls.at(-1).headers.authorization, 'Bearer shared-remote-key');
+});
+
+test('only explicit engine-sync writes a scene and saves a matching receipt', async t => {
   const mock = await mockAdapter(t);
   const directory = await mkdtemp(join(tmpdir(), 'studio-engine-sync-'));
   const app = createStudio({directory,env:{STUDIO_ENGINE_MCP_URL:mock.url,STUDIO_ENGINE_MCP_KEY:'test-only'}});
@@ -95,6 +130,7 @@ test('only explicit engine-sync connects, negotiates MCP and saves a matching re
     return {status:res.status,data:await res.json()};
   }
   assert.equal((await call('/api/status')).data.integrations.engine,true);
+  assert.deepEqual(mock.calls.splice(0).map(c => c.method), ['initialize', 'notifications/initialized', 'tools/list']);
   let p = (await call('/api/projects','POST',{title:'展示区',brief:'放一个柜台。'})).data;
   const path = '/api/projects/' + p.id;
   await call(path + '/start','POST',{});

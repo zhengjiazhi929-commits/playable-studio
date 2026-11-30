@@ -1,10 +1,10 @@
 # Playable Studio 的 Unity 地编桥
 
-在 Unity 6 项目的 Package Manager 中选择 **Install package from disk**，打开本目录的 `package.json`。首次安装会从 Unity 的包注册表解析 glTFast 和 Newtonsoft JSON。glTFast 将 GLB 导入为包含网格、材质与纹理的原生预制体。[Unity glTFast 编辑器导入文档](https://docs.unity3d.com/Packages/com.unity.cloud.gltfast@6.21/manual/ImportEditor.html)
+团队可将此包随 Unity 6 工程分发。在工作台仓库根目录运行 `npm run setup:editor -- unity "/path/to/UnityProject"`，把生成的 `Packages/com.playablestudio.scene-bridge/` 提交到游戏工程。Unity 会从工程加载此包并解析 glTFast 与 Newtonsoft JSON 依赖。glTFast 将 GLB 导入为包含网格、材质与纹理的原生预制体。[Unity 内嵌包说明](https://docs.unity3d.com/6000.0/Documentation/Manual/upm-embed.html) · [glTFast 导入文档](https://docs.unity3d.com/Packages/com.unity.cloud.gltfast@6.21/manual/ImportEditor.html)
 
 1. 在目标工程打开一个 3D 场景，保存到 `Assets`。
-2. 在编辑器中选择 **Tools → Playable Studio → Start Unity Bridge**。复制 Console 中的本机地址。默认地址是 `http://127.0.0.1:4397/mcp`。
-3. 将工作台服务的 `STUDIO_UNITY_MCP_URL` 设为该地址，创建项目时选择 Unity。有鉴权需求时，在启动 Unity 和工作台前给两端配置相同的 `STUDIO_UNITY_MCP_KEY`，也可共用 `STUDIO_ENGINE_MCP_KEY`。编辑器进程通过 `STUDIO_UNITY_BRIDGE_PORT` 更换监听端口。
+2. 在编辑器中选择 **Tools → Playable Studio → Start Unity Bridge**。打开工作台的「服务连接」查看状态。默认地址是 `http://127.0.0.1:4397/mcp`。
+3. 在工作台创建项目时选择 Unity。自定义端口时，编辑器使用 `STUDIO_UNITY_BRIDGE_PORT`，工作台用 `STUDIO_UNITY_MCP_URL` 指向该端口。有鉴权需求时，两端设置相同的 `STUDIO_UNITY_MCP_KEY`。
 4. 将人工添加的长期节点放在实例、交互锚点或 `Studio Visual` 挂点下。工作台替换获批模型时，会保留这些节点，以及实例的高度、旋转和缩放。旧模型存在预制体覆盖时，先在编辑器处理这些修改，再替换外观。
 5. 切换项目或结束工作时选择 **Stop Unity Bridge**。编译脚本导致域重载后，可从菜单重新启动连接。
 

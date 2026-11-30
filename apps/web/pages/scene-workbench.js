@@ -1,4 +1,4 @@
-import { $, api, at, closeDialog, errorBox, html, id, notice, readFile, showDialog, url } from '../ui.js';
+import { $, api, at, checkConnections, closeDialog, editorConnection, errorBox, html, id, notice, readFile, showDialog, url } from '../ui.js';
 import { icon as studioIcon } from '../icons.js';
 import { sceneViewport } from './scene-view.js';
 
@@ -7,10 +7,9 @@ const engineName = p => p.engine === 'unity' ? 'Unity' : 'Cocos Creator';
 const objectsOf = p => p.scene?.objects || [];
 const finished = p => ['review', 'complete'].includes(p.status);
 const currentWitness = p => p.witness && p.scene && p.witness.version === p.scene.version && url(p.witness.url) ? p.witness : null;
-const editorConfigured = (p, services) => Boolean(services?.editors?.[p.engine || 'cocos']?.configured ??
-  ((p.engine || 'cocos') === 'cocos' && services?.integrations?.engine));
+const editorStatus = (p, services) => editorConnection(services, p.engine || 'cocos');
 const managed = (p, services) => p.engineManaged ??
-  (p.mode === 'connected' && !p.scene && editorConfigured(p, services));
+  (p.mode === 'connected' && !p.scene && editorStatus(p, services).explicit);
 const imageSources = { engine: '引擎目标镜头', webgl: '工作台镜头截图', upload: '人工上传截图', 'local-layout': '工作台灰盒布局图' };
 const feedbackStates = { queued: '待处理', applied: '已调整', included: '已记入初版布局', manual: '待手调', failed: '调整失败' };
 const states = { queued: '待开始', waiting: '等待上游', running: '进行中', done: '已完成', skipped: '已跳过', blocked: '待处理', failed: '失败' };
@@ -96,7 +95,7 @@ function actions(p, services) {
     const review = p.status === 'review';
     title = review ? '确认这个场景版本' : p.scene ? '现在可以看布局和构图' : '正在准备首版场景';
     help = review ? '通过后，本次截图与场景版本一同归档。' : p.scene ? '选择物件可提出修改意见，也可暂停地编后手调。' : '地编会先搭建占位场景，再放入已确认的模型。';
-    controls = (review && managed(p, services) && editorConfigured(p, services) ? button('adopt-review', icon('monitor') + '采用引擎手调版') : '') +
+    controls = (review && managed(p, services) && editorStatus(p, services).configured ? button('adopt-review', icon('monitor') + '采用引擎手调版') : '') +
       button('pause', icon('pause') + (review ? '手动调整' : '暂停地编')) +
       button('feedback', icon(review ? 'message' : 'pin') + (review ? '反馈给地编' : '标记对象提意见')) +
       (review ? button('approve', '验收通过 v' + html(version), true, 'data-review aria-label="确认美术"') : '');
@@ -120,12 +119,11 @@ function feedbackRows(p) {
 }
 export function sceneHTML(p, services = {}) {
   const scene = p.scene, witness = currentWitness(p), [status, tone] = stage(p);
-  const configured = editorConfigured(p, services), receipt = p.engineReceipt;
+  const editor = engineName(p), engineLabel = editorStatus(p, services).label;
   const lastSceneEvent = [...(p.events || [])].reverse().find(e => e.kind === 'scene-stage' || e.kind === 'manual' && e.message?.includes('人工摆放'));
-  const editor = engineName(p), engineLabel = receipt ? '最近同步 v' + receipt.sceneVersion : configured ? '已配置，待同步' : '未连接';
   const desc = (p.spec?.assets || []).map(a => a.name).slice(0, 5).join('、');
   return `<div class="scene-workbench" data-project="${html(p.id)}"><div class="scw-breadcrumb"><a href="#/p/${id(p.id)}/overview">项目内容</a><span>›</span>地编<span>›</span>${html(p.title)}</div><header class="scw-heading"><div><div class="scw-heading-line"><h1>场景工作台</h1><span class="scw-status ${tone}">${status}</span></div><p>${html([p.title, desc].filter(Boolean).join(' · '))}</p></div>
-    <button type="button" class="scw-engine" data-scw-act="engine" title="查看引擎连接与现场">${icon('monitor')}${editor} · ${html(engineLabel)}</button></header>
+    <button type="button" class="scw-engine" data-scw-act="engine" title="查看引擎连接与现场">${icon('monitor')}${editor} · <span data-editor-status>${html(engineLabel)}</span></button></header>
     <section class="scw-card scw-preview"><div class="scw-toolbar"><div class="scw-toggle" aria-label="预览视角">
     <button type="button" data-scw-view="camera" ${scene ? '' : 'disabled'}>${icon('camera')}玩家主镜头</button>
     <button type="button" data-scw-view="free" ${scene ? '' : 'disabled'}>${icon('eye')}自由查看</button></div>
@@ -206,7 +204,7 @@ function sceneManualDialog(p, row, save) {
   const keep = $('[data-keep]', form);
   keep.onclick = () => withButton(keep, () => save({ version: p.scene.version, feedbackId: row.id, keepCurrent: true }), form);
 }
-export function wireScene(p, services = {}, refresh, restore = {}) {
+export function wireScene(p, services, refresh, restore, refreshServices) {
   const root = $('.scene-workbench'), objects = objectsOf(p), form = $('#transform', root), witness = currentWitness(p);
   const drafts = new Map(), fields = form?.elements;
   const restored = Array.isArray(restore) ? { changes: restore } : (restore || {});
@@ -331,10 +329,18 @@ export function wireScene(p, services = {}, refresh, restore = {}) {
       await mutate('scene-feedback', { version: p.scene?.version ?? null, ...scope, feedback: f.elements.feedback.value.trim(), requestId: key }, 'POST', true, '已提交地编反馈');
     });
   }
+  function updateEditorConnection() {
+    $('[data-editor-status]', root).textContent = editorStatus(p, services).label;
+  }
   function engineInfo() {
-    const configured = editorConfigured(p, services), r = p.engineReceipt, locked = p.sceneControl?.paused;
+    return checkConnections(engineName(p) + ' 引擎现场', refreshServices, showEngineInfo);
+  }
+  function showEngineInfo() {
+    const { configured, connected, label, detail } = editorStatus(p, services), r = p.engineReceipt, locked = p.sceneControl?.paused;
+    const startMenu = p.engine === 'unity' ? 'Tools → Playable Studio → Start Unity Bridge' : '扩展 → 启动美术地编 MCP';
+    const offlineHelp = detail || `请打开目标工程并保存场景。若仍未连接，从「${startMenu}」启动地编桥。若没有这个菜单，请先为工程安装地编桥。`;
     const canSync = configured && p.scene && !locked && (!managed(p, services) || finished(p));
-    showDialog(engineName(p) + ' 引擎现场', `<div class="form-stack scw-engine-info"><p>编辑器桥${configured ? '已配置' : '未配置'}。</p>${r ? `<p>最近保存的场景 v${html(r.sceneVersion)} · 引擎版本 ${html(r.engineVersion)}</p>${r.scenePath ? `<code>${html(r.scenePath)}</code>` : ''}` : '<p>尚无引擎保存回执。</p>'}
+    showDialog(engineName(p) + ' 引擎现场', `<div class="form-stack scw-engine-info"><p>编辑器桥${html(label)}。</p>${connected === false && configured ? `<p>${html(offlineHelp)}</p>` : ''}${r ? `<p>最近保存的场景 v${html(r.sceneVersion)} · 引擎版本 ${html(r.engineVersion)}</p>${r.scenePath ? `<code>${html(r.scenePath)}</code>` : ''}` : '<p>尚无引擎保存回执。</p>'}
     ${locked && (managed(p, services) || r) ? '<p>请在对应编辑器中打开以上场景，保存改动后回到工作台交回现场。</p>' : ''}
     ${canSync ? button('sync', '同步当前场景到引擎') : ''}
     ${configured && managed(p, services) && p.status === 'review' && !locked ? button('adopt-review', '采用引擎手调版…') : ''}${formError}</div>`);
@@ -384,5 +390,5 @@ export function wireScene(p, services = {}, refresh, restore = {}) {
     }));
     if (action === 'retry') return withButton(btn, () => mutate('retry', { taskKey: btn.dataset.task }));
   });
-  return { state, snapshot: state, versions, dirty: () => pending > 0 || invalid || (editable && drafts.size > 0), destroy() { dead = true; view?.destroy(); } };
+  return { state, snapshot: state, versions, updateEditorConnection, dirty: () => pending > 0 || invalid || (editable && drafts.size > 0), destroy() { dead = true; view?.destroy(); } };
 }

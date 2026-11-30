@@ -75,6 +75,27 @@ export function showDialog(title, body) {
   $('#dialog-body').innerHTML = body;
   if (!$('#viewer').open) $('#viewer').showModal();
 }
+export function editorConnection(services, engine) {
+  const entry = services.editors?.[engine];
+  const legacy = typeof entry === 'boolean' ? entry : engine === 'cocos' && Boolean(services.integrations?.engine);
+  const configured = entry?.configured ?? legacy;
+  const explicit = entry?.explicit ?? configured;
+  const connected = entry?.connected;
+  let label = configured ? '已配置，待检测' : '未配置';
+  if (configured && typeof connected === 'boolean') label = connected ? '已连接' : '未连接';
+  return { configured, explicit, connected, label, detail: entry?.detail };
+}
+// Probe when the user opens a connection panel. Ignore a late response after navigation or dismissal.
+export async function checkConnections(title, refreshServices, render) {
+  showDialog(title, '<p data-check-connections role="status">正在检测编辑器连接…</p>');
+  const pending = $('[data-check-connections]');
+  try {
+    await refreshServices();
+    if (pending.isConnected && $('#viewer').open) render();
+  } catch (error) {
+    if (pending.isConnected) pending.textContent = '连接状态读取失败。' + error.message;
+  }
+}
 export function closeDialog() {
   $('#viewer').close();
 }

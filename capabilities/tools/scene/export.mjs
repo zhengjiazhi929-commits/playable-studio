@@ -24,6 +24,7 @@ const instructions = `# 美术场景交付包
 2. 打开 assets/scenes/Studio.scene。原生节点包含相机、灯光、模型插槽及其占位体和 Interaction 锚点。
 3. 在「扩展」菜单点击「绑定美术场景模型」。菜单未显示时，在扩展管理器的项目页签启用 studio-model-binding。绑定完成后保存场景（Cmd+S 或 Ctrl+S）。
 4. 在 Studio Objects 下编辑实例的位置、旋转与交互锚点。扩展通过插槽 ID 绑定本次导出的模型版本。重复绑定会重新创建该插槽的 Studio Model 子树。请将需长期保留的自定义节点放在插槽或 Interaction 下。
+5. 要让工作台连接此工程，可在扩展管理器启用随包提供的 studio-scene-bridge，再点「扩展 → 启动美术地编 MCP」。
 
 assets/models/ 内是本次场景使用的独立 GLB。studio-export.json 记录插槽、资产版本及文件路径。美术确认和材质微调可在绑定后的原生场景中进行。
 `;
@@ -70,6 +71,9 @@ export async function createScenePackage(scene, title, loadModel, engine) {
   files[extensionPath + 'package.json'] = jsonBytes(editor);
   files[extensionPath + 'main.cjs'] = await readFile(new URL('editor-main.cjs', import.meta.url));
   files[extensionPath + 'scene.cjs'] = await readFile(new URL('editor-scene.cjs', import.meta.url));
+  for (const name of ['package.json', 'main.cjs', 'scene.cjs']) {
+    files['extensions/studio-scene-bridge/' + name] = await readFile(new URL('../../mcp/cocos-studio-bridge/' + name, import.meta.url));
+  }
   files['README.md'] = strToU8(instructions);
   return Buffer.from(zipSync(files, { level: 1 }));
 }

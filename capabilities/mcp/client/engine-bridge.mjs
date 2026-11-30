@@ -8,6 +8,7 @@ const MAX_SSE_EVENTS = 512;
 const APPLY_TOOL = 'art_apply_scene';
 const READ_TOOL = 'art_read_scene';
 const EDIT_TOOL = 'art_edit_scene';
+const UNREACHABLE = '引擎 MCP 连接中断或请求超时。';
 
 function responseFor(text, id) {
   let json;
@@ -68,8 +69,7 @@ async function readReply(res, id) {
   }
 }
 
-// Called by the explicit sync route. An editor or adapter must already be running.
-export async function connectEngine(environment, requiredTools, optionalTools = []) {
+export async function connectEngine(environment, requiredTools, optionalTools = [], signal) {
   const address = environment.STUDIO_ENGINE_MCP_URL;
   if (!address) throw problem(409, '尚未连接引擎 MCP。');
   const dest = new URL(address);
@@ -86,7 +86,7 @@ export async function connectEngine(environment, requiredTools, optionalTools = 
     try {
       const res = await fetch(dest, {
         method: 'POST', headers, body: JSON.stringify({jsonrpc:'2.0', ...(notify ? {} : {id}), method, params}),
-        signal: AbortSignal.timeout(45000), redirect: 'error'
+        signal: signal || AbortSignal.timeout(45000), redirect: 'error'
       });
       if (!res.ok) {
         await res.body?.cancel();
@@ -101,7 +101,11 @@ export async function connectEngine(environment, requiredTools, optionalTools = 
       return message.result;
     } catch (error) {
       if (error.status) throw error;
-      throw problem(502, '引擎 MCP 连接中断或请求超时。');
+      if (method === 'initialize' && environment.STUDIO_REQUIRE_BUNDLED_BRIDGE) {
+        const editor = environment.STUDIO_EXPECTED_ENGINE === 'unity' ? 'Unity' : 'Cocos Creator';
+        throw problem(409, '尚未连接 ' + editor + '。请打开目标工程，启动编辑器桥后重试。', 'EDITOR_OFFLINE');
+      }
+      throw problem(502, UNREACHABLE);
     }
   }
 
@@ -112,6 +116,8 @@ export async function connectEngine(environment, requiredTools, optionalTools = 
   const bridgeName = init.serverInfo?.name;
   const reportedEngine = bridgeName === 'studio-scene-bridge' ? 'cocos'
     : bridgeName === 'unity-studio-bridge' ? 'unity' : null;
+  if (!reportedEngine && environment.STUDIO_REQUIRE_BUNDLED_BRIDGE)
+    throw problem(409, '默认端口未找到工作台配套的编辑器桥。');
   if (reportedEngine && environment.STUDIO_EXPECTED_ENGINE && reportedEngine !== environment.STUDIO_EXPECTED_ENGINE)
     throw problem(409, '当前连接的编辑器与项目选择的引擎不同，请检查桥接地址。');
   protocol = init.protocolVersion;
@@ -135,6 +141,27 @@ export async function connectEngine(environment, requiredTools, optionalTools = 
   };
   call.supports = name => allowed.has(name);
   return call;
+}
+
+export async function probeEditors(env) {
+  const entries = await Promise.all(['cocos', 'unity'].map(async engine => {
+    const environment = engineEnvironment(env, { engine });
+    let connected = false;
+    let detail;
+    try {
+      const peer = await connectEngine(environment, [], [READ_TOOL, EDIT_TOOL, APPLY_TOOL], AbortSignal.timeout(1200));
+      connected = peer.supports(APPLY_TOOL) || (peer.supports(READ_TOOL) && peer.supports(EDIT_TOOL));
+      if (!connected) detail = '该 MCP 服务缺少场景工具。';
+    } catch (error) {
+      // An idle default port is normal. For protocol and authentication
+      // failures return our own diagnostic, never the URL or response body.
+      if (error instanceof TypeError) detail = '编辑器桥地址无效。';
+      else if (error.code !== 'EDITOR_OFFLINE')
+        detail = error.status ? error.message : UNREACHABLE;
+    }
+    return [engine, { configured: true, explicit: !environment.STUDIO_REQUIRE_BUNDLED_BRIDGE, connected, ...(detail && { detail }) }];
+  }));
+  return Object.fromEntries(entries);
 }
 
 function modelFiles(objects, repo) {

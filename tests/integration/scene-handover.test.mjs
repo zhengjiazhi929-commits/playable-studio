@@ -53,7 +53,9 @@ test('暂停期间模型制作继续；重启后按离线反馈移动选中的�
     return data;
   }
   await boot();
-  await api('/api/projects', 'POST', { title:'无引擎', brief:'烤箱', engine:'unity', mode:'connected' }, 409);
+  const offline = await api('/api/projects', 'POST', { title:'无引擎', brief:'烤箱', engine:'unity', mode:'connected' }, 201);
+  assert.equal(offline.engineManaged, false);
+  assert.equal(app.harness.usesEditor({ mode: 'connected', engine: 'unity' }), false);
   const project = await api('/api/projects', 'POST', {
     title:'手调厨房', brief:'一张柜台，一台烤箱，炉门可独立打开。', engine:'unity',
   }, 201);

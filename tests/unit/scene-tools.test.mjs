@@ -71,6 +71,11 @@ test('export embeds one original per model, native scene references and independ
     assert.equal(url,binding.modelUrl); reads++; return original;
   }}));
   assert.equal(reads,1);
+  const bridgePath = 'extensions/studio-scene-bridge/';
+  const bridge = JSON.parse(Buffer.from(zip[bridgePath + 'package.json']));
+  assert.equal(bridge.name, 'studio-scene-bridge');
+  assert.ok(zip[bridgePath + bridge.main.slice(2)]);
+  assert.ok(zip[bridgePath + bridge.contributions.scene.script.slice(2)]);
   const files = Object.keys(zip).filter(path => path.startsWith('assets/models/'));
   assert.equal(files.length,1);
   assert.deepEqual(Buffer.from(zip[files[0]]),original);

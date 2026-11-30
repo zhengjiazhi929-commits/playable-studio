@@ -4,7 +4,7 @@ import { prepareLayout } from '../agents/level-design/layout.mjs';
 import { checkPatch, runSceneAgent, verifyEngineRevision } from '../agents/level-design/edit-scene.mjs';
 import { patchScene, replaceAppearance, layoutConflicts } from '../capabilities/tools/scene/tools.mjs';
 import { auditScene, stageWitness, sealApproval } from '../review/scene-review.mjs';
-import { engineEnvironment } from '../capabilities/mcp/client/project-engine.mjs';
+import { configuredEngineUrl } from '../capabilities/mcp/client/project-engine.mjs';
 import { recordSceneProgress } from '../agents/level-design/progress.mjs';
 import { sceneEditScope } from '../core/tool-policy.mjs';
 import { appliedFeedback, enqueueFeedback, finishPause, initialNotes } from './scene-control.mjs';
@@ -149,7 +149,7 @@ export class SceneProduction {
     }
   }
   usesEditor(p) {
-    return p.engineManaged ?? Boolean(p.mode === 'connected' && engineEnvironment(this.env, p).STUDIO_ENGINE_MCP_URL && !p.scene);
+    return p.engineManaged ?? Boolean(p.mode === 'connected' && configuredEngineUrl(this.env, p.engine) && !p.scene);
   }
   recordSceneCheck(p, t) {
     const report = auditScene(p, this.repo);

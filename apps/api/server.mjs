@@ -12,7 +12,7 @@ import { extractBrief } from '../../capabilities/tools/documents/brief-text.mjs'
 import { body, json, send } from './http.mjs';
 import { projectRoute } from './routes/projects.mjs';
 import { libraryRoute } from './routes/library.mjs';
-import { engineEnvironment } from '../../capabilities/mcp/client/project-engine.mjs';
+import { probeEditors } from '../../capabilities/mcp/client/engine-bridge.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 // A pull renames tracked source files but leaves ignored databases and configuration in place.
@@ -63,9 +63,7 @@ export function createStudio({ directory, env = process.env, ...options } = {}) 
     if (path === '/api/status' && method === 'GET')
       return json(res, {
         integrations: harness.integration,
-        editors: Object.fromEntries(['cocos', 'unity'].map(engine => [
-          engine, { configured: Boolean(engineEnvironment(env, { engine }).STUDIO_ENGINE_MCP_URL) },
-        ])),
+        editors: await probeEditors(env),
         embeddingBackend: harness.search.name,
         embeddingBackends: harness.search.backends,
         workers: { main: true, art: true, scene: true, gameplay: gameplayRole.enabled },

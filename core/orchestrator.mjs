@@ -9,7 +9,7 @@ import { migrateLegacyModelReviews } from '../review/model-review.mjs';
 import { expand, runPlanningTask, resolveMatch } from '../workflows/production.mjs';
 import { reviewModel, replaceFailedAsset } from '../workflows/model-production.mjs';
 import { takeOverModel } from '../workflows/model-takeover.mjs';
-import { engineEnvironment, selectProjectEngine } from '../capabilities/mcp/client/project-engine.mjs';
+import { configuredEngineUrl, selectProjectEngine } from '../capabilities/mcp/client/project-engine.mjs';
 import { recordSceneProgress } from '../agents/level-design/progress.mjs';
 import { controlScene } from '../workflows/scene-control-handover.mjs';
 import { finishPause, initialNotes } from '../workflows/scene-control.mjs';
@@ -67,9 +67,9 @@ export class Harness {
     const mode = input.mode ?? 'local';
     if (!['local', 'connected'].includes(mode)) throw problem(400, '未知运行模式。');
     const engine = selectProjectEngine(input.engine);
-    const engineManaged = mode === 'connected' && Boolean(engineEnvironment(this.env, { engine }).STUDIO_ENGINE_MCP_URL);
-    if (mode === 'connected' && input.engine !== undefined && !engineManaged)
-      throw problem(409, '所选引擎尚未配置 MCP 地址。');
+    // A default port enables explicit sync. Only configured company endpoints
+    // opt the project into background writes in the editor.
+    const engineManaged = mode === 'connected' && Boolean(configuredEngineUrl(this.env, engine));
     let references = [];
     if (input.reference) {
       const f = imageUpload(input.reference);

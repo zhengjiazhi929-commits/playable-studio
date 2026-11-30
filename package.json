@@ -9,6 +9,7 @@
   "scripts": {
     "start": "node apps/api/server.mjs",
     "setup:bge": "node scripts/setup-bge.mjs",
+    "setup:editor": "node scripts/setup-editor.mjs",
     "test": "node --test tests/unit/*.test.mjs tests/integration/*.test.mjs tests/agent-eval/*.test.mjs",
     "test:browser": "node tests/e2e/browser-smoke.mjs",
     "test:eval": "node --test tests/agent-eval/*.test.mjs"

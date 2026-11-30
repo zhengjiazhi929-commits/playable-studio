@@ -163,7 +163,17 @@ test('本地 HTTP 混合资产项目、导入、编辑、验收、导出及重�
   p = await get();
   assert.equal(p.status, 'complete');
   assert.deepEqual(p.scene.objects.find((o) => o.id === target.id).anchors, target.anchors);
-  assert.equal((await req(url + '/engine-sync', 'POST', { version: p.scene.version })).status, 409);
+  // Exercise the offline editor path even if a real editor is open on the workstation.
+  const fetchLocalApi = globalThis.fetch, editorRequests = [];
+  t.mock.method(globalThis, 'fetch', (address, options) => {
+    if (new URL(address).origin === client.base) return fetchLocalApi(address, options);
+    editorRequests.push(String(address));
+    throw new TypeError('Editor offline');
+  });
+  const offline = await req(url + '/engine-sync', 'POST', { version: p.scene.version });
+  assert.equal(offline.status, 409);
+  assert.equal(offline.data.code, 'EDITOR_OFFLINE');
+  assert.deepEqual(editorRequests, ['http://127.0.0.1:4396/mcp']);
 });
 test('公司模式缺少参考图、网关时明确阻塞；本地与公司资产分区', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'game-production-gates-')),
