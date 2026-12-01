@@ -1,13 +1,15 @@
 import { createHash } from 'node:crypto';
-import { connectEngine } from '../../capabilities/mcp/client/engine-bridge.mjs';
+import { connectEngine, localChanges } from '../../capabilities/mcp/client/engine-bridge.mjs';
 import { engineEnvironment } from '../../capabilities/mcp/client/project-engine.mjs';
 import { chatRoute, requestSceneTool } from '../../capabilities/models/gateway.mjs';
 import { problem } from '../../core/errors.mjs';
 import { sceneEditScope } from '../../core/tool-policy.mjs';
 import { imageUpload } from '../../storage/files.mjs';
 import { sceneItemsFor } from '../planning/parse-spec.mjs';
-import { snapshot, validCamera, validLight, verifyApplied } from '../../capabilities/mcp/client/scene-state.mjs';
-import { layoutConflicts } from '../../capabilities/tools/scene/tools.mjs';
+import { snapshot, validCamera, validLight, verifyApplied, verifyModelMount } from '../../capabilities/mcp/client/scene-state.mjs';
+import { authorizeChange, placementSchema, resolvePlacements } from './placement-intents.mjs';
+import { engineScene, sceneWithRecords } from '../../capabilities/mcp/client/scene-projection.mjs';
+import { checkScene } from '../../capabilities/tools/scene/spatial.mjs';
 import { observeSceneWork } from './progress.mjs';
 
 const READ = 'art_read_scene',
@@ -18,27 +20,13 @@ const record = (v) => v && typeof v === 'object' && !Array.isArray(v);
 const keys = (v, allowed) => record(v) && Object.keys(v).every((k) => allowed.includes(k));
 const vecSchema = { type: 'array', minItems: 3, maxItems: 3, items: { type: 'number' } };
 const editTool = {
-  name: EDIT,
-  description: '对允许的目标实例提交一批局部变换，或调整本次授权的目标镜头和主光。',
+  name: 'place_objects',
+  description: '根据项目要求选择支撑面、区域及面向的目标。后端计算具体变换，允许时也可调整镜头及灯光。',
   parameters: {
     type: 'object',
     additionalProperties: false,
     properties: {
-      changes: {
-        type: 'array',
-        items: {
-          type: 'object',
-          additionalProperties: false,
-          required: ['id'],
-          properties: {
-            id: { type: 'string' },
-            x: { type: 'number' },
-            y: { type: 'number', description: '插槽高度；按需求放置到另一物体上时使用。' },
-            z: { type: 'number' },
-            rotation: { type: 'number' },
-          },
-        },
-      },
+      placements: placementSchema,
       camera: {
         type: 'object',
         additionalProperties: false,
@@ -70,6 +58,7 @@ export function checkPatch(before, patch, permissions, spec) {
       !ids.has(change.id)
     )
       reject('地编不能修改未授权、重复或锁定的物体。');
+    authorizeChange(change, permissions);
     const item = ids.get(change.id);
     ids.delete(change.id);
     for (const field of ['x', 'y', 'z', 'rotation'])
@@ -95,8 +84,14 @@ export function checkPatch(before, patch, permissions, spec) {
     after.light = { ...after.light, ...patch.light };
     if (!validLight(after.light)) reject('灯光变换无效。');
   }
-  const issues = layoutConflicts(after, spec);
-  if (issues.length) reject(issues.join(' '));
+  if (changes.length) {
+    // Existing problems on other slots belong to the batch inspector. Block a
+    // newly introduced overlap using the actual floor, phase and calibrated OBB.
+    const collisionKey = issue => JSON.stringify([[...issue.objectIds].sort(), issue.phase]);
+    const prior = new Set(checkScene(before, spec).issues.filter(i => i.code === 'COLLISION').map(collisionKey));
+    const collision = checkScene(after, spec).issues.find(i => i.code === 'COLLISION' && !prior.has(collisionKey(i)));
+    if (collision) reject(collision.message);
+  }
   return after;
 }
 
@@ -145,6 +140,8 @@ async function editScene({
   lockedIds = [],
   allowCamera = false,
   allowLight = false,
+  operations,
+  applySolvedScene = false,
   requestId,
   taskKey,
   assertCurrent,
@@ -154,14 +151,14 @@ async function editScene({
     throw problem(400, '地编模式或场景无效。');
   if (mode === 'feedback' && (typeof feedback !== 'string' || !feedback.trim() || feedback.length > 3000))
     throw problem(400, '请填写美术反馈（1–3000 字）。');
-  if (mode !== 'adopt' && !chatRoute(environment, 'scene').configured)
+  if (mode === 'feedback' && !chatRoute(environment, 'scene').configured)
     throw problem(409, '地编 Agent 需要配置公司模型网关与地编模型。');
   const permissions = sceneEditScope(project.scene.objects, {
     mode,
     editableIds,
     lockedIds,
     allowCamera,
-    allowLight,
+    allowLight, operations, feedback,
   });
   const { ids } = permissions;
   const requestKey = createHash('sha256')
@@ -174,6 +171,7 @@ async function editScene({
         ids,
         lockedIds,
         permissions,
+        applySolvedScene,
         requestId ?? null,
       ]),
     )
@@ -188,19 +186,29 @@ async function editScene({
   if (live.saved === false) throw problem(409, '当前编辑器有未保存的修改，请先在引擎中保存。');
   if (project.engineReceipt?.scenePath && live.scenePath !== project.engineReceipt.scenePath)
     throw problem(409, '当前打开的引擎场景与该项目上次保存的位置不符。');
-  if (!live.scene && (mode !== 'build' || project.engineReceipt))
+  if (!live.scene && (mode !== 'build' || project.engineReceipt || applySolvedScene))
     throw problem(409, '当前场景中没有已绑定的项目实例。', 'SCENE_NOT_INITIALIZED');
   if (live.scene && mode !== 'build') {
     for (const item of live.scene.objects) {
       const expected = project.scene.objects.find((o) => o.id === item.id);
+      if (expected.initialVisible !== undefined && typeof item.initialVisible !== 'boolean') {
+        throw problem(409, '当前编辑器未返回可核对的开局可见性。');
+      }
+      if (item.modelUrl === expected.modelUrl && item.assetVersion === expected.assetVersion) {
+        verifyModelMount(item, expected);
+      }
       if ((item.modelUrl !== expected.modelUrl || item.assetVersion !== expected.assetVersion) &&
           !(mode === 'adopt' && acceptPreviousBinding?.(item, expected)))
         throw problem(409, '引擎中的模型绑定与工作台不一致，请同步已核准的模型后重试。', 'SCENE_BINDING_MISMATCH');
     }
   }
+  if (applySolvedScene && live.lastRequestId !== requestKey && project.engineReceipt?.engineVersion &&
+      live.engineVersion !== project.engineReceipt.engineVersion) throw problem(409, '引擎现场已被修改。请先读取美术保存的版本。');
   const localVersion = project.scene.version + 1;
   if (mode !== 'adopt' && live.lastRequestId !== requestKey) {
-    const current = live.scene || project.scene;
+    const current = live.scene ? sceneWithRecords(live.scene, project.scene) : project.scene;
+    let placedObjects = current.objects;
+    let checked;
     let patch = { changes: [] };
     const shouldPlan = mode === 'feedback' || !live.scene;
     if (shouldPlan) {
@@ -209,7 +217,10 @@ async function editScene({
       const payload = {
         mode,
         feedback,
-        scene: current,
+        scene: engineScene(current),
+        sceneRequirements: project.spec.sceneRequirements,
+        spatial: project.spec.spatial,
+        operations: permissions.operations,
         sceneNotes: project.spec.sceneNotes,
         sceneItems: sceneItemsFor(project.spec),
         overlapPairs: project.spec.overlapPairs || [],
@@ -222,7 +233,7 @@ async function editScene({
         {
           role: 'system',
           content:
-            '你是地编 Agent。调用 art_edit_scene，使用引擎现场坐标在允许范围内调整对象、镜头、灯光。保留未提及实例与人工编辑。初次建场按需求布局，避开重叠的大件并保留通道。给绝对坐标与角度，不能重建整场。',
+            '你是地编 Agent。按项目需求调用 place_objects 传 placements，每项使用一个真实实例 id。可指定 supportId、faceTargetId、floorId、region，或用 direction 和 distance 表达相对移动。仅修改授权对象与操作，保留其他人工摆放。后端负责求解坐标和旋转。镜头和灯光仅在授权时调整。',
         },
         {
           role: 'user',
@@ -240,9 +251,17 @@ async function editScene({
       for (let attempt = 0; attempt < 2; attempt++) {
         report('planning', attempt ? '地编正在根据坐标检查结果修正方案。' :
           mode === 'feedback' ? '地编正在结合现场截图和反馈安排修改。' : '地编正在规划灰盒物件的位置和镜头。', revision());
-        patch = await requestSceneTool(environment, messages, editTool);
+        const plan = await requestSceneTool(environment, messages, editTool);
         try {
-          checkPatch(current, patch, permissions, project.spec);
+          if (!keys(plan, ['placements', 'camera', 'light'])) throw problem(422, '地编工具仅接受摆放意图。', 'SCENE_EDIT_REJECTED');
+          const proposed = resolvePlacements(current, plan.placements ?? [], permissions, project.spec);
+          placedObjects = proposed.objects;
+          patch = { changes: proposed.changes, ...(plan.camera && {camera: plan.camera}), ...(plan.light && {light: plan.light}) };
+          checked = checkPatch(current, patch, permissions, project.spec);
+          if (mode === 'feedback' && !proposed.changes.length && !plan.camera && !plan.light &&
+              JSON.stringify(placedObjects.map(o => o.placement)) === JSON.stringify(current.objects.map(o => o.placement))) {
+            throw problem(422, '此次反馈没有产生可应用的场景变更。', 'SCENE_EDIT_REJECTED');
+          }
           break;
         } catch (error) {
           if (error.code !== 'SCENE_EDIT_REJECTED' || attempt) throw error;
@@ -250,22 +269,39 @@ async function editScene({
         }
       }
     }
-    const localById = new Map(project.scene.objects.map((o) => [o.id, o]));
-    const appearances = (live.scene?.objects || [])
-      .filter((o) => {
-        const dest = localById.get(o.id);
-        return dest.modelUrl !== o.modelUrl || dest.assetVersion !== o.assetVersion;
-      })
-      .map((o) => {
-        const d = localById.get(o.id);
-        return { id: o.id, modelUrl: d.modelUrl, assetVersion: d.assetVersion };
-      });
-    const expected = checkPatch(current, patch, permissions, project.spec);
-    for (const a of appearances)
-      Object.assign(
-        expected.objects.find((o) => o.id === a.id),
-        a,
-      );
+    const appearances = [];
+    if (live.scene && mode === 'build' && !shouldPlan) {
+      // Formal model replacement: update only the instances whose accepted binding has changed.
+      const originals = new Map(live.scene.objects.map(o => [o.id, o]));
+      const desired = engineScene(project.scene);
+      const difference = localChanges(live.scene, desired);
+      const available = new Set(editableIds ?? desired.objects.map(o => o.id));
+      const bindingTask = !applySolvedScene || taskKey?.startsWith('place:');
+      for (const binding of difference.appearances) {
+        if (!available.has(binding.id) || !bindingTask) {
+          throw problem(409, '引擎模型绑定已发生其他变化，请先核对现场。');
+        }
+        appearances.push(binding);
+      }
+      // A binding updates only its visual child. Only solver-owned operations
+      // can also change the slot, and only for the instances on this ticket.
+      patch.changes = applySolvedScene
+        ? difference.patch.changes.filter(change => permissions.ids.includes(change.id))
+        : [];
+      const authorized = new Set(appearances.map(a => a.id));
+      if (applySolvedScene) for (const id of permissions.ids) authorized.add(id);
+      placedObjects = project.scene.objects.map(o => authorized.has(o.id) ? o : sceneWithRecords(
+        {objects: [originals.get(o.id)]}, {objects: [o]}).objects[0]);
+    }
+    checked ??= checkPatch(current, patch, permissions, project.spec);
+    const expected = sceneWithRecords(checked, { ...current, objects: placedObjects });
+    for (const binding of appearances) {
+      const target = expected.objects.find(o => o.id === binding.id);
+      const card = project.scene.objects.find(o => o.id === binding.id).assetCard;
+      Object.assign(target, binding);
+      if (card) target.assetCard = card;
+      else delete target.assetCard;
+    }
     const allowedFiles = live.scene ? appearances : project.scene.objects,
       models = {};
     for (const o of allowedFiles)
@@ -283,7 +319,7 @@ async function editScene({
       scenePath: live.scenePath,
       expectedEngineVersion: live.engineVersion,
       requestId: requestKey,
-      initialize: live.scene ? null : project.scene,
+      initialize: live.scene ? null : engineScene(project.scene),
       patch,
       appearances,
       models,
@@ -310,7 +346,9 @@ async function editScene({
   report('capturing', '正在截取并核对 ' + engine + ' 当前版本的目标镜头。', revision());
   const image = await screenshot(call, project, live);
   await beforeMutation(assertCurrent);
-  const scene = { ...live.scene, version: localVersion };
+  const savedIntent = repo.get(project.id).pendingSceneEdit;
+  const reference = mode !== 'adopt' && savedIntent?.requestKey === requestKey ? savedIntent.expected : project.scene;
+  const scene = { ...sceneWithRecords(live.scene, reference), version: localVersion };
   return {
     scene,
     lastRequestId: live.lastRequestId,

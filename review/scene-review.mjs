@@ -2,6 +2,7 @@ import { problem } from '../core/errors.mjs';
 import { log, now } from '../core/events.mjs';
 import { imageUpload } from '../storage/files.mjs';
 import { needsReuseDecision } from './model-review.mjs';
+import { checkScene } from '../capabilities/tools/scene/spatial.mjs';
 
 export function auditScene(project, repo) {
   const scene = project.scene;
@@ -80,11 +81,17 @@ export function sealApproval(project, repo, input, { engineRequired = false } = 
   const { version, witnessUrl } = input;
   if (!['review', 'complete'].includes(project.status) || !project.scene || version !== project.scene.version)
     throw problem(409, '请验收当前已核对的场景版本。');
+  if (project.sceneInspection?.sceneVersion === version && !project.sceneInspection.ok)
+    throw problem(422, '该版本仍有未解决的场景检查问题。');
   const prior = repo.approval(project.id, version);
   if (prior) {
     if (witnessUrl && prior.witness.url !== witnessUrl) throw problem(409, '此版本已有不同的验收截图。');
     return prior;
   }
+  const check = project.sceneInspection;
+  if ((!check || check.stage !== 'final' || check.sceneVersion !== version || check.specRevision !== project.spec.revision)
+      && !checkScene(project.scene,project.spec).ok)
+    throw problem(422, '当前场景仍有未解决的空间问题，请先在地编工作台处理。');
   const w = project.witness;
   if (!w || w.version !== version) throw problem(422, '请先保存该版本的预览截图。');
   if ((witnessUrl && w.url !== witnessUrl) || (w.replaced && !witnessUrl))
@@ -99,7 +106,7 @@ export function sealApproval(project, repo, input, { engineRequired = false } = 
     throw problem(409, '请先从当前引擎版本取回目标镜头。');
   auditScene(project, repo);
   repo.file(w.url);
-  const sceneUrl = repo.saveFile(Buffer.from(JSON.stringify(project.scene)), 'application/json');
+  const sceneUrl = repo.saveFile(Buffer.from(repo.geometry.stringify(project.scene)), 'application/json');
   const receipt = {
     projectId: project.id,
     sceneVersion: version,

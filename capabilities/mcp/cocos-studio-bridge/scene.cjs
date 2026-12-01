@@ -76,6 +76,9 @@ function bindings(root, cc) {
 function projectRoot(scene, projectId) {
   return scene.getChildByName(PROJECT_ROOT_PREFIX + projectId) || scene.getChildByName('Art Studio ' + projectId);
 }
+const near = (values, target) => values.every((v, i) => Math.abs(v - target[i]) < 1e-5);
+const identityRotation = node => vec(node.eulerAngles).every(a => Math.abs(Math.sin(a * Math.PI / 360)) < 1e-5);
+const identityPose = n => identityRotation(n) && near(vec(n.position), [0,0,0]) && near(vec(n.scale), [1,1,1]);
 function read(projectId) {
   const cc = require('cc'),
     current = cc.director.getScene();
@@ -83,6 +86,7 @@ function read(projectId) {
   const root = projectRoot(current, projectId);
   const base = { sceneUuid: current.uuid, engineVersion: revision(current, cc) };
   if (!root) return { ...base, scene: null, lastRequestId: null };
+  if (!identityPose(root) || !root.activeInHierarchy) conflict('场景根节点已偏离工作台坐标系。');
   const { meta, node, camera, light } = bindings(root, cc);
   const location = vec(camera.node.worldPosition),
     direction = vec(camera.node.forward);
@@ -92,18 +96,23 @@ function read(projectId) {
       euler = vec(slot.eulerAngles);
     const ref = meta.visuals[item.id],
       mount = node(ref.mount),
+      calibrated = ref.calibrated ? node(ref.calibrated) : mount,
       visual = node(ref.node);
     if (
       slot.parent !== root ||
       mount.parent !== slot ||
-      visual.parent !== mount ||
-      !visual.activeInHierarchy ||
+      (calibrated !== mount && calibrated.parent !== mount) || visual.parent !== calibrated ||
+      !visual.active || !mount.active || !calibrated.active ||
+      (item.initialVisible === undefined && !visual.activeInHierarchy) ||
+      (item.modelMount && (!identityPose(mount) || !identityRotation(calibrated))) ||
       renderIdentity(visual, cc) !== ref.meshes ||
       (ref.prefab && visual.prefab?.asset?.uuid && visual.prefab.asset.uuid !== ref.prefab)
     )
       conflict('正式外观、模型网格或挂点已被替换，请先重新绑定资产：' + item.id);
     return {
       ...item,
+      ...(item.initialVisible !== undefined && {initialVisible: slot.active}),
+      ...(item.modelMount && {modelMount:{position:vec(calibrated.position),scale:vec(calibrated.scale)}}),
       x: p.x,
       z: p.z,
       rotation: euler[1],
@@ -174,6 +183,7 @@ function makeRoot(cc, id, s) {
   for (const item of s.objects) {
     const slot = child(cc, root, item.name);
     meta.slots[item.id] = slot.uuid;
+    slot.active = item.initialVisible !== false;
     slot.setPosition(item.x, item.engineTransform?.y ?? 0, item.z);
     slot.setRotationFromEuler(...(item.engineTransform?.euler || [0, item.rotation, 0]));
     slot.setScale(...(item.engineTransform?.scale || [1, 1, 1]));
@@ -221,6 +231,11 @@ function validate(s, patch, appearances) {
     )
   )
     throw Error('插槽或锚点参数无效。');
+  for (const item of [...s.objects, ...appearances]) {
+    if (item.initialVisible !== undefined && typeof item.initialVisible !== 'boolean') throw Error('实例可见性无效。');
+    if (item.modelMount != null && (!finiteVec(item.modelMount.position) ||
+        !finiteVec(item.modelMount.scale, 0.000001, 10000))) throw Error('模型校准无效。');
+  }
   for (const list of [appearances, patch.changes || []]) {
     if (list.some((v) => !unique.has(v.id)) || new Set(list.map((v) => v.id)).size !== list.length)
       throw Error('无效或重复的修改对象。');
@@ -272,6 +287,7 @@ async function edit(projectId, sceneUuid, expectedVersion, command, prefabs) {
   let newRoot;
   try {
     for (const item of items) {
+      if (!initialize && s.objects.find(o => o.id === item.id).modelUrl === item.modelUrl) continue;
       let n;
       if (item.modelUrl) {
         const uuid = prefabs[item.modelUrl];
@@ -304,23 +320,37 @@ async function edit(projectId, sceneUuid, expectedVersion, command, prefabs) {
     });
     const moves = (patch.changes || []).map((c) => [node(meta.slots[c.id]), c]);
     for (const { item, mount } of mounts) {
-      for (const old of [...mount.children])
-        if (['Placeholder', 'Studio Model'].includes(old.name)) {
+      const prior = meta.visuals[item.id];
+      const model = prepared.get(item.id);
+      let calibrated = prior?.calibrated ? node(prior.calibrated) : mount;
+      if (item.modelMount && calibrated === mount) calibrated = child(cc, mount, 'Studio Calibration');
+      if (calibrated !== mount) {
+        calibrated.setPosition(...(item.modelMount?.position || [0,0,0]));
+        calibrated.setScale(...(item.modelMount?.scale || [1,1,1]));
+      }
+      if (item.initialVisible !== undefined) node(meta.slots[item.id]).active = item.initialVisible;
+      if (model) {
+        if (prior) {
+          const old = node(prior.node);
           old.removeFromParent();
           old.destroy();
         }
-      const model = prepared.get(item.id);
-      mount.addChild(model.node);
-      prepared.delete(item.id);
-      meta.visuals[item.id] = {
-        mount: mount.uuid,
-        node: model.node.uuid,
-        meshes: model.meshes,
-        prefab: prefabs[item.modelUrl] || null,
-      };
+        calibrated.addChild(model.node);
+        prepared.delete(item.id);
+        meta.visuals[item.id] = { mount:mount.uuid, node:model.node.uuid, meshes:model.meshes,
+          prefab:prefabs[item.modelUrl] || null, calibrated:calibrated === mount ? null : calibrated.uuid };
+      } else if (prior && calibrated !== mount && !prior.calibrated) {
+        const existing = node(prior.node);
+        existing.removeFromParent();
+        calibrated.addChild(existing);
+        prior.calibrated = calibrated.uuid;
+      }
       const o = meta.scene.objects.find((v) => v.id === item.id);
       o.modelUrl = item.modelUrl;
       o.assetVersion = item.assetVersion;
+      if (item.modelMount) o.modelMount = item.modelMount;
+      else delete o.modelMount;
+      if (item.initialVisible !== undefined) o.initialVisible = item.initialVisible;
     }
     for (const [slot, c] of moves) {
       const p = slot.position;

@@ -1,5 +1,8 @@
 import { askModel } from '../../capabilities/models/gateway.mjs';
-import { planScene, layoutConflicts } from '../../capabilities/tools/scene/tools.mjs';
+import { applySpatialRules } from '../../capabilities/tools/scene/spatial.mjs';
+import { resolvePlacements } from './placement-intents.mjs';
+import { sceneEditScope } from '../../core/tool-policy.mjs';
+import { planScene } from '../../capabilities/tools/scene/tools.mjs';
 import { problem } from '../../core/errors.mjs';
 import { log } from '../../core/events.mjs';
 import { completeWith } from '../../core/task-state.mjs';
@@ -8,83 +11,52 @@ import { renderGrayboxOverview } from '../../capabilities/tools/scene/graybox-pr
 import { observeSceneWork, recordSceneProgress } from './progress.mjs';
 
 async function initialLayout(p, t, env, usesEditor, report) {
-  let spec = p.spec;
-  if (p.mode === 'connected' && !usesEditor) {
-    report('planning', '地编正在为各类资产规划初始坐标。');
-    const layout = await askModel(
-      env,
-      'scene',
-      '根据场景要求为每一款资产分配初始地面坐标。输出 placements 对象数组，每项 id,x,z。坐标范围 -12 至 12，保留通道。',
-      {
-        notes: spec.sceneNotes,
-        sceneItems: sceneItemsFor(spec),
-        assets: spec.assets.map(({ id, name, instances }) => ({ id, name, instances })),
-        previousIssue: t.previousIssue || null,
-      },
-    );
-    const valid =
-      Array.isArray(layout.placements) &&
-      layout.placements.length === spec.assets.length &&
-      spec.assets.every((a) =>
-        layout.placements.some(
-          (q) =>
-            q?.id === a.id &&
-            Number.isFinite(q.x) &&
-            Number.isFinite(q.z) &&
-            Math.abs(q.x) <= 12 &&
-            Math.abs(q.z) <= 12,
-        ),
-      );
-    if (!valid) {
-      const reason = '每款资产应有唯一的初始坐标，且 x、z 都在 -12 到 12 之间。';
-      if (t.repairs >= 1) throw problem(422, '地编返修后坐标仍无效。' + reason);
-      return (s, j) => {
-        j.status = 'queued';
-        j.repairs++;
-        j.previousIssue = reason;
-        log(s, 'repair', '将坐标校验反馈给地编重新规划。', j.key);
-        recordSceneProgress(s, 'layout-retry', '初始坐标未通过检查，地编将重新规划。', { taskKey: j.key });
-      };
+  const spec = p.spec;
+  const initial = applySpatialRules(planScene(spec), spec);
+  let scene = initial.scene;
+  let placementIssues = initial.issues;
+  const initialPhase = spec.spatial?.phases?.[0]?.id;
+  if (initialPhase) scene.initialPhase = initialPhase;
+  const scope = sceneEditScope(scene.objects, { mode: 'build' });
+  try {
+    if (p.mode === 'connected' && !usesEditor) {
+      report('planning', '地编正在规划物体的支撑面、区域和朝向。');
+      const plan = await askModel(env, 'scene',
+        '按需求给出 placements 数组。每项包含真实实例 id，可选 supportId、faceTargetId、floorId、region（left/right/front/back/center）。使用场景关系，后端求解坐标。',
+        {assets:scene.objects.map(({id,assetKey,name}) => ({id,assetKey,name})), notes:spec.sceneNotes,
+          sceneItems:sceneItemsFor(spec), sceneRequirements:spec.sceneRequirements, spatial:spec.spatial,
+          previousIssue:t.previousIssue || null});
+      const proposal = resolvePlacements(scene, plan.placements, scope, spec);
+      const final = applySpatialRules({ ...scene, objects: proposal.objects }, spec);
+      scene = final.scene;
+      placementIssues = final.issues;
     }
-    spec = {
-      ...spec,
-      assets: spec.assets.map((a) => ({
-        ...a,
-        x: layout.placements.find((q) => q.id === a.id).x,
-        z: layout.placements.find((q) => q.id === a.id).z,
-      })),
+  } catch (error) {
+    if (p.mode !== 'connected' || t.repairs >= 1 || error.code !== 'SCENE_EDIT_REJECTED') throw error;
+    return (s,j) => {
+      j.status = 'queued'; j.repairs++; j.previousIssue = error.message;
+      recordSceneProgress(s,'layout-retry','布局请求未通过检查，地编将调整。',{taskKey:j.key});
     };
   }
   report('preparing-layout', usesEditor ? '正在整理要送入引擎的占位物件和镜头。' : '正在工作台搭建占位物件和镜头。');
-  const scene = planScene(spec);
-  const issues = layoutConflicts(scene, spec);
-  if (issues.length && !usesEditor) {
-    const reason = issues.join('；');
-    if (p.mode === 'connected' && t.repairs < 2)
-      return (s, j) => {
-        j.status = 'queued';
-        j.repairs++;
-        j.previousIssue = reason;
-        log(s, 'repair', '地编重新规划重叠物件：' + reason, j.key);
-        recordSceneProgress(s, 'layout-retry', '占位物件存在冲突，地编将重新规划。', { taskKey: j.key });
-      };
-    throw problem(422, reason);
-  }
-  return scene;
+  return { scene, placementIssues };
 }
 
 export async function prepareLayout(p, t, { env, usesEditor, buildInEditor, onProgress, repo, refineLocalScene }) {
   const initial = await observeSceneWork(onProgress, report => initialLayout(p, t, env, usesEditor, report));
   if (typeof initial === 'function') return initial;
-  const live = usesEditor ? await buildInEditor(initial) : null;
-  const scene = live?.scene ?? (refineLocalScene ? refineLocalScene(initial) : initial);
+  const live = usesEditor ? await buildInEditor(initial.scene) : null;
+  const scene = live?.scene ?? (refineLocalScene ? refineLocalScene(initial.scene) : initial.scene);
   const witness = live ? { ...live.witness, scenePath: live.receipt.scenePath } :
     await observeSceneWork(onProgress, report => {
       report('rendering-layout', '正在绘制工作台首版灰盒布局图。');
       return { version: scene.version, source: 'local-layout', url: repo.saveFile(renderGrayboxOverview(scene), 'image/png') };
     });
-  return completeWith((s) => {
+  return completeWith((s, j) => {
     if (s.scene) throw problem(409, '布局期间场景版本已变化。');
+    if (initial.placementIssues.length) {
+      j.placementIssues = applySpatialRules(scene, p.spec).issues;
+    }
     s.scene = scene;
     if (live) {
       s.engineManaged = true;

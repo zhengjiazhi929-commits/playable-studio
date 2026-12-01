@@ -1,3 +1,4 @@
+import { engineScene, visualBinding } from './scene-projection.mjs';
 import { createHash } from 'node:crypto';
 import { problem } from '../../../core/errors.mjs';
 import { snapshot, verifyApplied } from './scene-state.mjs';
@@ -176,7 +177,7 @@ function modelFiles(objects, repo) {
 
 // Send only differences. The previous receipt must still match the open editor;
 // the editor owns other slot details such as anchor transforms.
-function localChanges(current, desired) {
+export function localChanges(current, desired) {
   const byId = new Map(current.objects.map(o => [o.id, o]));
   const changes = [], appearances = [];
   for (const item of desired.objects) {
@@ -190,8 +191,14 @@ function localChanges(current, desired) {
     const angle = (item.rotation - existing.rotation) % 360;
     if (Math.min(Math.abs(angle), 360 - Math.abs(angle)) > 0.00001) move.rotation = item.rotation;
     if (Object.keys(move).length > 1) changes.push(move);
-    if (item.modelUrl !== existing.modelUrl || item.assetVersion !== existing.assetVersion)
-      appearances.push({ id: item.id, modelUrl: item.modelUrl, assetVersion: item.assetVersion });
+    const binding = visualBinding(item);
+    const previous = visualBinding(existing);
+    const sameMount = ['position','scale'].every((key) => {
+      const a = binding.modelMount?.[key], b = previous.modelMount?.[key];
+      return a && b ? a.every((n,i) => Math.abs(n-b[i]) < 1e-5) : a === b;
+    });
+    if (item.modelUrl !== existing.modelUrl || item.assetVersion !== existing.assetVersion || !sameMount ||
+        item.initialVisible !== existing.initialVisible) appearances.push(binding);
   }
   const patch = { changes };
   for (const key of ['camera', 'light']) {
@@ -206,7 +213,7 @@ function localChanges(current, desired) {
 }
 
 async function syncEditableScene(call, project, repo, report) {
-  const { scene, engineReceipt: previous } = project;
+  const scene = engineScene(project.scene), previous = project.engineReceipt;
   const read = async () => snapshot(await call(READ_TOOL, { projectId: project.id }), project);
   let live = await read();
   if (live.saved === false) throw problem(409, '编辑器中有未保存的修改，请先保存当前场景。');
@@ -254,7 +261,7 @@ export async function syncToEngine({environment, project, repo, report = () => {
   const witness = await call(APPLY_TOOL, {
     projectId: project.id, sceneVersion: project.scene.version, expectedEngineVersion: project.engineReceipt?.engineVersion ?? null,
     ...(project.engineReceipt && { scenePath: project.engineReceipt.scenePath }),
-    scene: project.scene, models: modelFiles(project.scene.objects, repo)
+    scene: engineScene(project.scene), models: modelFiles(project.scene.objects, repo)
   });
   const version = witness?.engineVersion;
   if (witness?.projectId !== project.id || witness.sceneVersion !== project.scene.version ||

@@ -1,3 +1,6 @@
+import { visualBinding } from '../capabilities/mcp/client/scene-projection.mjs';
+import { sameModelMount } from '../capabilities/mcp/client/scene-state.mjs';
+import { inspectBatch, protectArtistEdits } from './scene-inspection.mjs';
 import { createHash } from 'node:crypto';
 import { recordSceneProgress } from '../agents/level-design/progress.mjs';
 import { problem } from '../core/errors.mjs';
@@ -55,14 +58,17 @@ function localHandover(repo, project, scene) {
   return { scene: { ...scene, objects: scene.objects.map(slot => {
     const previous = byId.get(slot.id);
     if (!previous || (previous.assetKey && previous.assetKey !== slot.assetKey)) throw bindingMismatch();
-    return { ...slot, assetVersion: previous.assetVersion, modelUrl: previous.modelUrl };
+    // A locally updated GLB/card may already have a new pivot or scale.
+    // Check the editor against the saved binding for its own revision.
+    const { assetCard, modelMount, initialVisible, ...fields } = slot;
+    return { ...fields, ...visualBinding(previous) };
   }) } };
 }
 
 function preserveLocalBindings(p, snapshot, live) {
   p.syncedBindings = {
     engineVersion: live.receipt.engineVersion, sceneVersion: live.receipt.sceneVersion,
-    objects: p.scene.objects.map(({ id, assetVersion, modelUrl }) => ({ id, assetVersion, modelUrl })),
+    objects: live.scene.objects.map(visualBinding),
   };
   // Adopt editable transforms while keeping the slot metadata and appearance
   // owned by local production, which may have advanced since the last sync.
@@ -71,9 +77,11 @@ function preserveLocalBindings(p, snapshot, live) {
   const objects = snapshot.scene.objects.map(slot => {
     const observed = byId.get(slot.id);
     const { x, z, rotation, engineTransform } = observed;
-    if (slot.modelUrl !== observed.modelUrl || slot.assetVersion !== observed.assetVersion) different = true;
+    if (slot.modelUrl !== observed.modelUrl || slot.assetVersion !== observed.assetVersion ||
+        !sameModelMount(observed.modelMount, visualBinding(slot).modelMount)) different = true;
     const positions = new Map(observed.anchors.map(a => [a.id, a.position]));
     return { ...slot, x, z, rotation, engineTransform,
+      ...(typeof observed.initialVisible === 'boolean' && {initialVisible:observed.initialVisible}),
       anchors: slot.anchors.map(a => ({ ...a, position: positions.get(a.id) })) };
   });
   p.scene = { ...snapshot.scene, version: live.scene.version, camera: live.scene.camera, light: live.scene.light, objects };
@@ -87,9 +95,11 @@ function reconcileHandover(production, p, snapshot, live, managed) {
   const intent = snapshot.pendingSceneEdit;
   const interrupted = intent?.taskKey && getTask(p, intent.taskKey);
   if (live) {
+    const pendingStage = p.sceneRepair?.status !== 'resolved' && p.sceneRepair?.stage;
     production.applyEngineResult(p, live);
     p.engineManaged = managed;
     if (!managed) preserveLocalBindings(p, snapshot, live);
+    protectArtistEdits(p,snapshot.scene);
     const layout = getTask(p, 'layout');
     if (layout && !snapshot.scene) {
       if (live.lastRequestId !== intent?.requestKey)
@@ -113,6 +123,9 @@ function reconcileHandover(production, p, snapshot, live, managed) {
       check.status = 'queued';
       check.error = null;
     }
+    if (layout && (pendingStage === 'graybox' || p.scene.objects.some(o => !o.modelUrl)))
+      inspectBatch(p,production.repo,layout,'graybox');
+    else if (pendingStage === 'final' && check) production.recordSceneCheck(p,check);
   } else if (intent && !p.scene) {
     // Reading a valid, empty editor proves that the interrupted first write
     // did not initialize it. Retry layout under the original request identity.

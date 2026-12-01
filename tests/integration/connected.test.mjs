@@ -90,8 +90,8 @@ function makeGateway({ repeatFailure, holdFirstModel, ovenDescription, sharedKey
       else if (Array.isArray(payload.assets))
         output = {
           placements: [
-            { id: 'counter', x: -3, z: 0 },
-            { id: 'oven', x: 2, z: 0 },
+            { id: 'counter--1', direction: 'left', distance: 3 },
+            { id: 'oven--1', direction: 'right', distance: 2 },
           ],
         };
       else throw Error('未知模型调用 ' + path);

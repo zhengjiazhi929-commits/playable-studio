@@ -1,8 +1,11 @@
+import { inspectBatch, closeRepairTicket, protectArtistEdits } from './scene-inspection.mjs';
+import { assetCardFor } from './asset-cards.mjs';
+import { placeObject, checkScene, proposeSpatialRepair, modelMount } from '../capabilities/tools/scene/spatial.mjs';
 import { createHash } from 'node:crypto';
 import { isOfflinePlacementHint, localFeedbackPatch } from '../agents/level-design/local-feedback.mjs';
 import { prepareLayout } from '../agents/level-design/layout.mjs';
 import { checkPatch, runSceneAgent, verifyEngineRevision } from '../agents/level-design/edit-scene.mjs';
-import { patchScene, replaceAppearance, layoutConflicts } from '../capabilities/tools/scene/tools.mjs';
+import { patchScene, replaceAppearance } from '../capabilities/tools/scene/tools.mjs';
 import { auditScene, stageWitness, sealApproval } from '../review/scene-review.mjs';
 import { configuredEngineUrl } from '../capabilities/mcp/client/project-engine.mjs';
 import { recordSceneProgress } from '../agents/level-design/progress.mjs';
@@ -10,13 +13,18 @@ import { sceneEditScope } from '../core/tool-policy.mjs';
 import { appliedFeedback, enqueueFeedback, finishPause, initialNotes } from './scene-control.mjs';
 import { problem } from '../core/errors.mjs';
 import { log } from '../core/events.mjs';
-import { addArtifact, assetRow, completeWith, getTask, hasSceneClaim, ownsClaim, recompute } from '../core/task-state.mjs';
+import { assetRow, completeWith, finishTask, getTask, hasSceneClaim, ownsClaim, recompute } from '../core/task-state.mjs';
 
 function localAdjustment(scene, feedback, scope, spec) {
   const patch = localFeedbackPatch(scene, feedback, scope.ids);
   if (!patch) return {};
   try {
-    return { scene: checkPatch(scene, patch, scope, spec) };
+    const proposed = checkPatch(scene, patch, scope, spec);
+    const move = patch.changes[0];
+    const target = proposed.objects.find(o => o.id === move.id);
+    const placed = placeObject(scene, {id:target.id, preferred:[target.x,target.z], searchRadius:0}, spec);
+    if (!placed.ok) return {reason:placed.issues.map(i => i.message).join('；'),ids:[target.id]};
+    return {scene:{...proposed,objects:proposed.objects.map(o => o.id === target.id ? placed.object : o)}};
   } catch (error) {
     if (error.code !== 'SCENE_EDIT_REJECTED') throw error;
     return { reason: error.message, ids: patch.changes.map(slot => slot.id) };
@@ -51,7 +59,8 @@ export class SceneProduction {
             if (p.mode !== 'local') return scene;
             const ids = scene.objects.map(o => o.id);
             for (const row of notes) {
-              const result = localAdjustment(scene, row.feedback, { ids }, spec);
+              const scope = sceneEditScope(scene.objects,{ mode:'feedback', editableIds:ids, feedback:row.feedback });
+              const result = localAdjustment(scene, row.feedback, scope, spec);
               if (result.scene) {
                 scene = result.scene;
                 initialApplied.add(row.id);
@@ -72,6 +81,7 @@ export class SceneProduction {
           update(s, j);
           if (j.status !== 'done') return;
           delete s.pendingSceneEdit;
+          inspectBatch(s, repo, j, 'graybox');
           s.spec.sceneNotes = initialNotes(s, notes);
           for (const row of s.sceneFeedback || []) {
             if (!notes.some(note => note.id === row.id)) continue;
@@ -87,6 +97,7 @@ export class SceneProduction {
       }
       case 'feedback': {
         const row = p.sceneFeedback.find(row => row.id === t.feedbackId);
+        if (row.source === 'scene-check') return this.repairScene(p,t,row,onProgress);
         let live, local;
         if (this.usesEditor(p)) {
           live = await this.editorRun(p, p, 'feedback', { ...row, requestId: row.id, onProgress }, t);
@@ -110,6 +121,7 @@ export class SceneProduction {
             s.reviewedVersion = null;
           }
           appliedFeedback(s, s.sceneFeedback.find(item => item.id === j.feedbackId));
+          if (s.scene.objects.some(o => !o.modelUrl)) inspectBatch(s,repo,j,'graybox');
           recordSceneProgress(s, 'feedback-applied', '已按美术意见调整场景。', { taskKey: j.key });
         });
       }
@@ -117,32 +129,56 @@ export class SceneProduction {
         const resolved = a.output || a.match;
         if (!resolved.url) throw problem(422, '没有可用的模型版本。');
         const appearance = { modelUrl: resolved.url, assetVersion: resolved.id + '@' + resolved.version };
+        const slots = p.scene.objects.filter(o => o.assetKey === a.id);
+        const card = await assetCardFor(repo,p,a,resolved);
+        let scene = replaceAppearance(p.scene, a.id, appearance, p.scene.version);
+        for (const slot of slots) {
+          const referenceSize = slot.referenceSize;
+          const measured = referenceSize ? await assetCardFor(repo,p,a,resolved,{referenceSize}) : card;
+          const calibrated = {...measured, calibrationSlotScale:slot.assetCard?.calibrationSlotScale ??
+            slot.engineTransform?.scale ?? [1,1,1]};
+          const target = scene.objects.find(o => o.id === slot.id);
+          scene = {...scene,objects:scene.objects.map(o => o.id === slot.id ? {...target,assetCard:calibrated,
+            modelMount:modelMount(calibrated), ...(referenceSize && {referenceSize})} : o)};
+          // An approved hand placement owns the parent pose. Calibration changes the visual child only.
+          if (slot.locked || slot.artistLocked) continue;
+          const placed = placeObject(scene, {id:slot.id, ...(slot.placement || {}),
+            preferred:[slot.x,slot.z]}, p.spec);
+          if (!placed.ok) throw problem(422, placed.issues.map(i => i.message).join('；'), 'MODEL_PLACEMENT_FAILED');
+          scene.objects = scene.objects.map(o => o.id === slot.id ? placed.object : o);
+        }
         let live;
         if (this.usesEditor(p)) {
-          const scene = replaceAppearance(p.scene, a.id, appearance, p.scene.version);
           // The engine assigns the next local revision when it returns the observed scene.
           live = await this.editorRun(p, { ...p, scene: { ...scene, version: p.scene.version } }, 'build', {
-            requestId: 'place-' + a.id + '-' + appearance.assetVersion + '-' + p.scene.version, onProgress,
+            requestId: 'place-' + a.id + '-' + appearance.assetVersion + '-' + p.scene.version + '-' + card.revision, onProgress,
+            applySolvedScene:true, editableIds:slots.map(o => o.id),
+            operations:Object.fromEntries(slots.map(o => [o.id,['move','rotate']])),
           }, t);
         }
         return completeWith((s, j) => {
           if (live) {
             if (s.scene.version !== p.scene.version) throw problem(409, '模型绑定期间场景已更新，请重试。');
             this.applyEngineResult(s, live);
-          } else s.scene = replaceAppearance(s.scene, j.assetKey, appearance, s.scene.version);
+          } else {
+            if (s.scene.version !== p.scene.version) throw problem(409, '模型绑定期间场景已更新，请重试。');
+            s.scene = {...scene,version:s.scene.version+1};
+          }
           recordSceneProgress(s, 'model-placed', a.name + ' 已绑定到场景实例。', { taskKey: j.key });
-          log(s, 'scene', '仅替换 ' + a.name + ' 的外观，保留实例位置、朝向和锚点。', j.key);
+          log(s, 'scene', a.name + ' 已按模型说明卡校准并绑定原场景实例。', j.key);
         });
       }
       case 'check': {
         auditScene(p, repo);
         const live = this.usesEditor(p) ? await this.editorRun(p, p, 'adopt', { onProgress }, t) : null;
-        return completeWith((s, j) => {
+        return (s, j) => {
           if (s.scene?.version !== p.scene.version) throw problem(409, '场景已更新，请重新执行核对。');
           if (live) this.applyEngineResult(s, live);
-          this.recordSceneCheck(s, j);
-          recordSceneProgress(s, 'checked', '场景资产与摆放核对完成。', { taskKey: j.key });
-        });
+          if (this.recordSceneCheck(s, j)) {
+            finishTask(s,j);
+            recordSceneProgress(s, 'checked', '场景资产、摆放与动线核对完成。', { taskKey: j.key });
+          }
+        };
       }
       default:
         throw problem(403, '未知场景制作任务。');
@@ -152,16 +188,42 @@ export class SceneProduction {
     return p.engineManaged ?? Boolean(p.mode === 'connected' && configuredEngineUrl(this.env, p.engine) && !p.scene);
   }
   recordSceneCheck(p, t) {
-    const report = auditScene(p, this.repo);
-    const conflicts = layoutConflicts(p.scene, p.spec);
-    if (conflicts.length) throw problem(422, conflicts.join('；'));
-    addArtifact(
-      p,
-      t,
-      'scene-check',
-      this.repo.saveFile(Buffer.from(JSON.stringify(report, null, 2)), 'application/json'),
-      '场景资产逐项核对记录',
-    );
+    return inspectBatch(p, this.repo, t, 'final', auditScene(p, this.repo));
+  }
+  async repairScene(p,t,row,onProgress) {
+    const initial = checkScene(p.scene,p.spec);
+    const scope = sceneEditScope(p.scene.objects,{...row,mode:'feedback'});
+    const proposal = initial.ok ? null : proposeSpatialRepair(p.scene,p.spec,initial.issues,{
+      lockedIds:row.lockedIds,editableIds:scope.ids});
+    let solved = proposal?.ok && proposal.changedIds?.length ? proposal.scene : null;
+    let live;
+    if (solved) {
+      const changes = solved.objects.flatMap(o => {
+        const old = p.scene.objects.find(item => item.id === o.id);
+        const delta = {};
+        for (const key of ['x','z','rotation']) if (old[key] !== o[key]) delta[key] = o[key];
+        if ((old.engineTransform?.y ?? 0) !== (o.engineTransform?.y ?? 0)) delta.y = o.engineTransform?.y ?? 0;
+        return Object.keys(delta).length ? [{id:o.id,...delta}] : [];
+      });
+      checkPatch(p.scene,{changes},scope,p.spec);
+      if (this.usesEditor(p)) live = await this.editorRun(p,{...p,scene:{...solved,version:p.scene.version}},
+        'build',{applySolvedScene:true,editableIds:scope.ids,operations:row.operations,requestId:row.id,onProgress},t);
+    }
+    return completeWith((s,j) => {
+      if (s.scene.version !== p.scene.version) throw problem(409,'场景版本已更新，请按当前版本复查。');
+      if (live) this.applyEngineResult(s,live);
+      else if (solved) {
+        s.scene = {...solved,version:s.scene.version+1};
+        s.witness = null;
+        s.reviewedVersion = null;
+      }
+      const current = s.sceneFeedback.find(r => r.id === row.id);
+      closeRepairTicket(s,current);
+      const ok = row.checkpoint === 'graybox' ? inspectBatch(s,this.repo,j,'graybox') :
+        this.recordSceneCheck(s,getTask(s,'check'));
+      // After a final repair, the normal gate re-verifies the full current engine receipt.
+      if (ok && row.checkpoint === 'final') getTask(s,'check').status = 'queued';
+    });
   }
   async withEditor(id, work, { claimed = false, handover = false } = {}) {
     const p = this.repo.get(id);
@@ -228,7 +290,7 @@ export class SceneProduction {
     if (!['feedback', 'adopt', 'build'].includes(mode)) throw problem(400, '未知场景操作。');
     if (!['review', 'complete'].includes(p.status))
       throw problem(409, '请在模型到位并完成场景核对后提交镜头修改。');
-    const { feedback, editableIds, lockedIds, allowCamera, allowLight } = body;
+    const { feedback, editableIds, lockedIds, allowCamera, allowLight, operations } = body;
     if (mode === 'feedback' && (typeof feedback !== 'string' || !feedback.trim() || feedback.length > 3000))
       throw problem(400, '请提供具体的美术反馈。');
     const requestId = createHash('sha256')
@@ -240,6 +302,7 @@ export class SceneProduction {
           feedback,
           editableIds,
           lockedIds,
+          operations,
           allowCamera,
           allowLight,
         ]),
@@ -250,6 +313,7 @@ export class SceneProduction {
         feedback,
         editableIds,
         lockedIds,
+        operations,
         allowCamera,
         allowLight,
         requestId,
@@ -257,7 +321,8 @@ export class SceneProduction {
       return this.repo.change(id, (current) => {
         if (current.scene?.version !== body.version) throw problem(409, '引擎操作期间工作台场景已更新。');
         this.applyEngineResult(current, live);
-        this.recordSceneCheck(current, getTask(current, 'check'));
+        const ok = this.recordSceneCheck(current, getTask(current, 'check'));
+        if (!ok) { recompute(current); return; }
         recordSceneProgress(current, 'checked', '已核对新版本场景与目标镜头。');
         log(
           current,
@@ -292,8 +357,12 @@ export class SceneProduction {
       if (body.keepCurrent === true) {
         if (!row || body.version !== p.scene.version || body.changes?.length || body.camera || body.light || body.adopt)
           throw problem(409, '请针对当前版本的一条待处理意见，单独确认保留现有摆放。');
+        if (row.source === 'scene-check' && !checkScene(p.scene,p.spec).ok)
+          throw problem(422, '现场仍有未解决的空间问题，请调整后复查。');
         row.resolvedBy = 'artist-kept-layout';
         appliedFeedback(p, row);
+        if (row.source === 'scene-check' && row.checkpoint === 'graybox')
+          inspectBatch(p,this.repo,getTask(p,'layout'),'graybox');
         recompute(p);
         this.wakeScheduler();
         return;
@@ -301,34 +370,41 @@ export class SceneProduction {
       let updated;
       if (row) {
         if (body.version !== p.scene.version) throw problem(409, '请使用当前场景版本。');
-        const scope = sceneEditScope(p.scene.objects, { ...row, mode: 'feedback' });
+        const scope = sceneEditScope(p.scene.objects, { ...row, mode: 'feedback', manual:true });
         const patch = { changes: body.changes || [], camera: body.camera, light: body.light };
         const scene = checkPatch(p.scene, patch, scope, p.spec);
         if (JSON.stringify(scene) === JSON.stringify(p.scene)) throw problem(422, '请提交本次反馈对应的手调内容。');
         updated = { ...scene, version: p.scene.version + 1 };
       } else updated = patchScene(p.scene, body.version, body.changes);
       if (updated !== p.scene) {
+        const before = p.scene;
         p.scene = updated;
+        protectArtistEdits(p,before);
         p.reviewedVersion = null;
         p.witness = null;
         const t = getTask(p, 'check');
+        if (row) appliedFeedback(p, row);
         if (['complete', 'review'].includes(p.status)) {
-          this.recordSceneCheck(p, t);
-          p.status = 'review';
+          if (this.recordSceneCheck(p, t)) p.status = 'review';
+          else { recompute(p); this.wakeScheduler(); }
         } else if (t && ['done', 'blocked', 'failed'].includes(t.status)) {
           t.status = 'queued';
           t.error = null;
           recompute(p);
           this.wakeScheduler();
         }
-        if (row) {
-          appliedFeedback(p, row);
+        if ((p.scene.objects.some(o => !o.modelUrl) || p.sceneRepair?.stage === 'graybox' && p.sceneRepair.status !== 'resolved') && getTask(p,'layout')) {
+          inspectBatch(p,this.repo,getTask(p,'layout'),'graybox');
+        } else if (row?.source === 'scene-check' && row.checkpoint === 'final' && t) {
+          this.recordSceneCheck(p,t);
+        }
+        if (row || p.sceneRepair) {
           recompute(p);
           this.wakeScheduler();
         }
         log(p, 'manual', '人工摆放已保存至场景 v' + p.scene.version + '。');
       }
-      if (body.adopt) {
+      if (body.adopt && ['review','complete'].includes(p.status)) {
         stageWitness(p, this.repo, { ...body, version: p.scene.version });
         sealApproval(p, this.repo, { version: p.scene.version, witnessUrl: p.witness.url });
       }

@@ -49,7 +49,7 @@ async function peer(t) {
                 {
                   type: 'function',
                   function: {
-                    name: 'art_edit_scene',
+                    name: 'place_objects',
                     arguments: JSON.stringify(fixture.answers.shift()),
                   },
                 },
@@ -122,7 +122,7 @@ async function peer(t) {
 
 test('地编仅发送授权实例，小步修正一次后取回同版本镜头，重试不重复修改引擎', async (t) => {
   const f = await peer(t);
-  f.answers.push({ changes: [{ id: 'b--1', x: 11 }] }, { changes: [{ id: 'a--1', x: 7 }] });
+  f.answers.push({ placements: [{ id: 'b--1', direction:'right' }] }, { placements: [{ id: 'a--1', direction:'right', distance:7 }] });
   const r = await f.run();
   assert.equal(f.edits, 1);
   assert.equal(f.batches.length, 2);
@@ -133,7 +133,7 @@ test('地编仅发送授权实例，小步修正一次后取回同版本镜头�
   );
   assert.equal(f.batches[0].model, 'scene-company');
   assert.equal(r.witness.engineVersion, r.receipt.engineVersion);
-  assert.equal(r.scene.objects[0].x, 7);
+  assert.ok(r.scene.objects[0].x > f.project.scene.objects[0].x);
   assert.equal(r.scene.objects[1].x, f.project.scene.objects[1].x);
   const retried = await f.run();
   assert.deepEqual(retried, r);
@@ -151,26 +151,55 @@ test('已被锁定或意外重叠时阻止写入，明确标出的叠放允许',
   Object.assign(stacked.objects[0], { x: other.x, z: other.z });
   assert.equal(layoutConflicts(stacked, { overlapPairs: [['a', 'b']] }).length, 0);
 });
+test('只授权移动时拒绝 Agent 顺便改朝向，原始坐标请求也不能绕过后端', async t => {
+  const f = await peer(t);
+  f.answers.push({ placements:[{id:'a--1', faceTargetId:'b--1'}] },
+    { changes:[{id:'a--1',rotation:45}] });
+  await assert.rejects(f.run({ operations:{'a--1':['move']} }), { status:422 });
+  assert.equal(f.edits,0);
+});
+
+test('锁定姿态和无关对象不会被自动返修回放，显式手调可以移动自己的锁定物件', async t => {
+  const f = await peer(t);
+  const target = f.project.scene.objects[0];
+  const other = f.project.scene.objects[1];
+  target.artistLocked = true;
+  const { sceneEditScope } = await import('../../core/tool-policy.mjs');
+  assert.throws(() => sceneEditScope(f.project.scene.objects, {mode:'feedback',editableIds:[target.id]}));
+  const manual = sceneEditScope(f.project.scene.objects, {mode:'feedback',editableIds:[target.id],manual:true});
+  assert.deepEqual(manual.ids,[target.id]);
+  const oldX = f.scene.objects[0].x;
+  target.x += 4;
+  other.x = oldX + 5;
+  f.project.engineReceipt = {scenePath:'assets/Kitchen.scene', engineVersion:'1'};
+  const result = await f.run({ mode:'build',applySolvedScene:true, taskKey:'feedback:repair',
+    lockedIds:[], editableIds:[target.id,other.id], operations:{[target.id]:['move'],[other.id]:['move']} });
+  assert.equal(result.scene.objects[0].x,oldX);
+  assert.equal(result.scene.objects[0].artistLocked,true);
+  assert.equal(result.scene.objects[1].x,other.x);
+  assert.equal(f.batches.length,0);
+});
+
 test('允许叠放时只抬高获准实例，保留另一实例的高度', async (t) => {
   const f = await peer(t);
   f.project.spec = { ...spec, overlapPairs: [['a', 'b']] };
   const other = f.scene.objects[1];
   other.engineTransform = { y: 0.5, euler: [0, other.rotation, 0], scale: [1, 1, 1] };
-  f.answers.push({ changes: [{ id: 'a--1', x: other.x, z: other.z, y: 1.5 }] });
+  f.answers.push({ placements: [{ id: 'a--1', supportId:other.id }] });
   const { scene } = await f.run();
   assert.equal(scene.objects[0].engineTransform.y, 1.5);
   assert.equal(scene.objects[1].engineTransform.y, 0.5);
 });
 test('异步本地版本冲突可阻止编辑；跨版截图或未执行的镜头修改不能进入验收', async (t) => {
   const f = await peer(t);
-  f.answers.push({ changes: [{ id: 'a--1', x: 6 }] });
+  f.answers.push({ placements: [{ id: 'a--1', direction:'right', distance:6 }] });
   await assert.rejects(f.run({ assertCurrent: async () => false }), { status: 409 });
   assert.equal(f.edits, 0);
   f.staleImage = true;
   await assert.rejects(f.run({ mode: 'adopt' }), { status: 409 });
   f.staleImage = false;
   f.ignoreCamera = true;
-  f.answers.push({ changes: [], camera: { fov: 73 } });
+  f.answers.push({ placements: [], camera: { fov: 73 } });
   await assert.rejects(f.run({ allowCamera: true }), { status: 409 });
   await assert.rejects(f.run({ allowCamera: true }), { status: 409 });
   assert.equal(f.edits, 1);
@@ -326,6 +355,8 @@ test('原生 Cocos 处理器就地挂模型、保留手调高度和锚点，实�
   const { ops, scene } = await loadNative();
   const init = ops.read('p'),
     s = planScene(spec);
+  s.objects[1].initialVisible = false;
+  s.objects[1].activePhases = ['unlocked'];
   await ops.edit(
     'p',
     scene.uuid,
@@ -335,9 +366,16 @@ test('原生 Cocos 处理器就地挂模型、保留手调高度和锚点，实�
   );
   const stage = scene.getChildByName('Game Production p'),
     slot = stage.getChildByName('桌');
+  const hidden = stage.getChildByName('椅');
+  assert.equal(hidden.active,false);
+  assert.equal(ops.read('p').scene.objects[1].initialVisible,false);
+  hidden.active = true;
+  assert.equal(ops.read('p').scene.objects[1].initialVisible,true);
+  hidden.active = false;
   slot.setPosition(2, 5, 3);
   slot.setScale(1, 1.5, 1);
   slot.getChildByName('Interaction').setPosition(1, 2, 3);
+  const modelMount = {position:[0.1, -0.2, 0.3], scale:[0.65,0.65,0.65]};
   const moved = ops.read('p'),
     url = '/files/' + 'a'.repeat(64);
   await ops.edit(
@@ -346,13 +384,15 @@ test('原生 Cocos 处理器就地挂模型、保留手调高度和锚点，实�
     moved.engineVersion,
     {
       patch: { changes: [{ id: 'a--1', z: 7 }] },
-      appearances: [{ id: 'a--1', modelUrl: url, assetVersion: 'a@1' }],
+      appearances: [{ id: 'a--1', modelUrl: url, assetVersion: 'a@1', modelMount }],
       requestId: 'two',
     },
     { [url]: 'prefab-a' },
   );
   const actual = ops.read('p'),
     asset = actual.scene.objects[0];
+  assert.equal(asset.modelMount.scale.join(','), '0.65,0.65,0.65');
+  assert.equal(asset.modelMount.position.join(','), '0.1,-0.2,0.3');
   assert.equal(asset.engineTransform.y, 5);
   assert.equal(asset.engineTransform.scale[1], 1.5);
   assert.equal(asset.anchors[0].position.join(','), '1,2,3');
@@ -383,7 +423,7 @@ test('原生 Cocos 处理器就地挂模型、保留手调高度和锚点，实�
   const raised = ops.read('p').scene.objects;
   assert.equal(raised[0].engineTransform.y, 5);
   assert.equal(raised[1].engineTransform.y, 2);
-  const model = slot.getChildByName('Studio Visual').getChildByName('Studio Model');
+  const model = slot.getChildByName('Studio Visual').getChildByName('Studio Calibration').getChildByName('Studio Model');
   model.components[0].mesh.uuid = 'different';
   assert.throws(() => ops.read('p'), /替换/);
   model.removeFromParent();
@@ -506,7 +546,7 @@ test('本地项目修改摆放后再次同步到自带 Cocos 桥，保留原节�
   const root = bridge.scene.getChildByName('Game Production ' + p.id);
   const slot = root.getChildByName(object.name);
   const mount = slot.getChildByName('Studio Visual');
-  const model = mount.getChildByName('Studio Model');
+  const model = mount.getChildByName('Studio Calibration').getChildByName('Studio Model');
   assert.ok(model);
   assert.equal(slot.position.x, object.x);
   p = await move(object.x + 2);
@@ -516,7 +556,7 @@ test('本地项目修改摆放后再次同步到自带 Cocos 桥，保留原节�
   assert.notEqual(p.engineReceipt.engineVersion, first.engineVersion);
   assert.equal(bridge.scene.getChildByName(root.name), root);
   assert.equal(root.getChildByName(object.name), slot);
-  assert.equal(slot.getChildByName('Studio Visual').getChildByName('Studio Model'), model);
+  assert.equal(slot.getChildByName('Studio Visual').getChildByName('Studio Calibration').getChildByName('Studio Model'), model);
   assert.equal(bridge.ops.read(p.id).scene.objects[0].x, object.x + 2);
 
   const last = p.engineReceipt;

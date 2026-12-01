@@ -1,3 +1,4 @@
+import { localSceneContract, normalizeSceneContract } from '../agents/planning/scene-requirements.mjs';
 import { LABELS, parseSpec, sceneItemsFor, validateSpec } from '../agents/planning/parse-spec.mjs';
 import { matchAsset } from '../agents/planning/decide-reuse.mjs';
 import { problem } from '../core/errors.mjs';
@@ -29,7 +30,8 @@ function offlineSpec(brief, parsed) {
     return !brief.includes(a.name) && alias ? { ...a, name: alias } : a;
   });
   const summary = rules.slice(0, 3).join('，');
-  const spec = { ...parsed, summary: summary ? (summary.length > 160 ? summary.slice(0, 159) + '…' : summary) : parsed.summary,
+  const spec = { ...parsed, ...localSceneContract([brief],assets),
+    summary: summary ? (summary.length > 160 ? summary.slice(0, 159) + '…' : summary) : parsed.summary,
     assets, rules, sceneNotes, acceptance: [...new Set([...checks, ...parsed.acceptance])] };
   // Remove generated per-object clauses inherited from the unsorted offline brief.
   delete spec.sceneItems;
@@ -52,7 +54,21 @@ function textList(values) {
 export function replaceSpecLines(p, section, values) {
   const field = fields[section];
   if (!Object.hasOwn(fields, section)) throw problem(400, '请选择有效的规格分类。');
-  p.spec[field] = textList(values);
+  const before = p.spec[field] || [];
+  const next = textList(values);
+  const removed = before.filter(line => !next.includes(line));
+  const added = localSceneContract(next.filter(line => !before.includes(line)), p.spec.assets);
+  const retained = text => !removed.some(line => line === text || line.includes(text));
+  const previous = normalizeSceneContract(p.spec, p.spec.assets);
+  const merge = (items, extra, key) => [...new Map([...items, ...extra].map(item => [key(item), item])).values()];
+  const requirements = {};
+  for (const name of ['required', 'flexible'])
+    requirements[name] = merge(previous.sceneRequirements[name].filter(r => retained(r.text)), added.sceneRequirements[name], r => r.text);
+  Object.assign(p.spec, normalizeSceneContract({sceneRequirements:requirements, spatial:{
+    ...previous.spatial, phases:merge(previous.spatial.phases, added.spatial.phases, r => r.id), floors:previous.spatial.floors,
+    rules:merge(previous.spatial.rules.filter(r => !r.source || retained(r.source)), added.spatial.rules, JSON.stringify)
+  }}, p.spec.assets));
+  p.spec[field] = next;
   if (section === 'layout' || section === 'acceptance') {
     const reset = section === 'layout' ? 'layoutNotes' : 'acceptance';
     const sceneItems = (p.spec.sceneItems || []).map(item => {
@@ -71,7 +87,7 @@ function revisedAssets(spec, values) {
   const previous = new Map(spec.assets.map(a => [a.id, a]));
   const retained = new Set();
   const assets = values.map(row => {
-    if (Object.keys(row).some(k => !['id','name','kind','parts','instances','reusePolicy','description'].includes(k)))
+    if (Object.keys(row).some(k => !['id','name','kind','parts','instances','reusePolicy','description','targetDimensions'].includes(k)))
       throw problem(422, '资产中有不支持的修改字段。');
     const id = row.id || 'asset-' + newId().slice(0, 12);
     const old = previous.get(id);
@@ -88,14 +104,19 @@ function revisedAssets(spec, values) {
     assetKey: item.assetKey, layoutNotes: item.layoutNotes,
     acceptance: item.acceptance.filter(line => !/在场景中有 \d+ 个实例，均已绑定选定模型。$/.test(line)),
   }));
-  return validateSpec({ ...spec, assets, sceneItems, overlapPairs });
+  const references = new Set(assets.flatMap(a => [...(a.instances === 1 ? [a.id] : []),
+    ...Array.from({length:a.instances}, (_,i) => a.id + '--' + (i+1))]));
+  const rules = (spec.spatial?.rules || []).filter(rule =>
+    [rule.objectId,rule.targetId,rule.fromId,rule.toId].filter(Boolean).every(id => references.has(id)));
+  const floorByObjectId = Object.fromEntries(Object.entries(spec.spatial?.floorByObjectId || {}).filter(([id]) => references.has(id)));
+  return validateSpec({ ...spec, assets, sceneItems, overlapPairs, spatial:{...spec.spatial,rules,floorByObjectId} });
 }
 
 export function setInstances(p, assetId, quantity) {
   const values = p.spec.assets.map(a => ({ id: a.id, instances: a.id === assetId ? quantity : a.instances }));
   const updated = revisedAssets(p.spec, values);
   for (const a of updated.assets) a.match = p.spec.assets.find(old => old.id === a.id).match;
-  Object.assign(p.spec, { assets: updated.assets, sceneItems: updated.sceneItems });
+  Object.assign(p.spec, { assets: updated.assets, sceneItems: updated.sceneItems, spatial: updated.spatial });
   p.spec.revision++;
 }
 
@@ -152,6 +173,13 @@ export class ProjectWorkbench {
     const { repo, search, env } = this.harness;
     const p = repo.get(id);
     assertEditable(p, version);
+    if (section === 'scene-contract') return repo.change(id, current => {
+      assertEditable(current, version);
+      if (!values?.sceneRequirements || !values?.spatial) throw problem(422, '需要提供需求约束和空间规则。');
+      Object.assign(current.spec, normalizeSceneContract(values,current.spec.assets));
+      current.spec.revision++;
+      log(current, 'spec', '已更新场景硬性要求、可选项与检查条件。');
+    });
     if (section !== 'assets') return repo.change(id, current => {
       assertEditable(current, version);
       replaceSpecLines(current, section, values);
@@ -166,7 +194,7 @@ export class ProjectWorkbench {
     return repo.change(id, current => {
       assertEditable(current, version);
       Object.assign(current.spec, {
-        assets: revised.assets, sceneItems: revised.sceneItems, overlapPairs: revised.overlapPairs,
+        assets: revised.assets, sceneItems: revised.sceneItems, spatial: revised.spatial, overlapPairs: revised.overlapPairs,
         revision: version + 1,
       });
       log(current, 'spec', '资产清单和对应的实例已更新。');

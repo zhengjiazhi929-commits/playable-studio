@@ -5,10 +5,11 @@ import { packPng, rasterize } from '../model-production/preview.mjs';
 // empty slot. Render the same geometry as an orthographic layout overview.
 export function renderGrayboxOverview(scene) {
   const cube = new BoxGeometry(1, 1, 1).toNonIndexed();
-  const primitives = scene.objects.map(object => {
-    const geometry = cube.clone()
+  const primitives = scene.objects.filter(o => o.initialVisible !== false).map(object => {
+    const slotScale = object.engineTransform?.scale || [1,1,1];
+    const geometry = cube.clone().scale(...slotScale)
       .rotateY(MathUtils.degToRad(object.rotation))
-      .translate(object.x, 0.5, object.z);
+      .translate(object.x, (object.engineTransform?.y ?? 0) + slotScale[1] / 2, object.z);
     return {
       positions: geometry.getAttribute('position').array,
       normals: geometry.getAttribute('normal').array,

@@ -1,3 +1,4 @@
+import { modelMount } from './spatial-geometry.mjs';
 import { createHash } from 'node:crypto';
 import { Euler, Matrix4, Quaternion, Vector3 } from 'three';
 
@@ -48,7 +49,13 @@ export function buildNativeScene(scene, sceneUuid) {
   for (const item of scene.objects) {
     const slot = node(stage, item.name, 'slot/' + item.id, [item.x, item.engineTransform?.y ?? 0, item.z], eulerRotation(item.engineTransform?.euler || [0, item.rotation, 0]));
     if (item.engineTransform) records[slot]._lscale = vec(item.engineTransform.scale);
+    records[slot]._active = item.initialVisible !== false;
     const visual = node(slot, 'Studio Visual', 'visual/' + item.id);
+    const mount = modelMount(item.assetCard) || item.modelMount;
+    if (mount) {
+      records[visual]._lpos = vec(mount.position);
+      records[visual]._lscale = vec(mount.scale);
+    }
     const cube = node(visual, 'Placeholder', 'cube/' + item.id, [0, 0.5, 0]);
     component(cube, 'cc.MeshRenderer', {
       _materials: [{ __uuid__: '620b6bf3-0369-4560-837f-2a2c00b73c26', __expectedType__: 'cc.Material' }],

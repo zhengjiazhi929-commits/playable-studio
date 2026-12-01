@@ -37,8 +37,8 @@ for (const engine of ['cocos', 'unity']) test(engine + ' HTTP 全程：占位、
         const content = body.messages.find(m => m.role === 'user').content;
         const input = JSON.parse(Array.isArray(content) ? content[0].text : content);
         if (planned === 0) initialNotes = input.sceneNotes;
-        const patch = planned++ === 0 ? { changes: [] }
-          : { changes: [{ id: 'counter--1', x: input.feedback === '把第一张柜台再往右摆' ? 6 : 7 }] };
+        const patch = planned++ === 0 ? { placements: [] }
+          : { placements: [{ id: 'counter--1', direction: 'right', distance: 1.5 }] };
         return send({
           choices: [
             {
@@ -46,7 +46,7 @@ for (const engine of ['cocos', 'unity']) test(engine + ' HTTP 全程：占位、
                 tool_calls: [
                   {
                     type: 'function',
-                    function: { name: 'art_edit_scene', arguments: JSON.stringify(patch) },
+                    function: { name: 'place_objects', arguments: JSON.stringify(patch) },
                   },
                 ],
               },
@@ -207,6 +207,7 @@ for (const engine of ['cocos', 'unity']) test(engine + ' HTTP 全程：占位、
   p = await until(p => p.sceneControl.state === 'paused' && p.scene, '当前批次结束后应可接手');
   assert.equal(p.grayboxWitness.source, 'engine');
   const firstPreview = p.grayboxWitness;
+  const initialX = scene.objects[0].x;
   assert.equal(scene.objects.filter(o => o.modelUrl).length, 0);
   assert.equal(p.sceneFeedback.find(x => x.id === 'move-1').status, 'queued');
   // An artist moves a different slot in the editor while the agent is paused.
@@ -236,7 +237,8 @@ for (const engine of ['cocos', 'unity']) test(engine + ' HTTP 全程：占位、
   assert.equal(imported, 3);
   assert.equal(planned, 2);
   assert.equal(p.sceneFeedback.find(x => x.id === 'move-1').status, 'applied');
-  assert.equal(scene.objects[0].x, 6);
+  assert.ok(scene.objects[0].x > initialX);
+  const afterFirstMove = scene.objects[0].x;
   assert.equal(scene.objects[1].z, manualZ);
   assert.deepEqual(p.grayboxWitness, firstPreview);
   assert.equal(p.witness.source, 'engine');
@@ -255,7 +257,7 @@ for (const engine of ['cocos', 'unity']) test(engine + ' HTTP 全程：占位、
     lockedIds: ['counter--2'],
   });
   assert.equal(p.status, 'review');
-  assert.equal(p.scene.objects[0].x, 7);
+  assert.ok(p.scene.objects[0].x > afterFirstMove);
   assert.equal(p.scene.objects[1].z, locked.z);
   const second = p.scene.version;
   await api(path + '/approve', { version: second, image }, 409);

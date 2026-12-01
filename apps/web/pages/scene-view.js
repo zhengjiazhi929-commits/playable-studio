@@ -26,6 +26,7 @@ export function sceneViewport(host, layout, choose) {
         buttons.set(o.id, btn);
         fallback.append(btn);
       }
+      btn.hidden = o.initialVisible === false;
       btn.style.left = 50 + (39 * o.x) / max + '%';
       btn.style.top = 50 + (39 * o.z) / max + '%';
       btn.setAttribute('aria-pressed', String(o.id === selected));
@@ -91,8 +92,8 @@ export function sceneViewport(host, layout, choose) {
     }
     function selectedBox() {
       const group = groups.get(selected);
-      selection.visible = Boolean(group);
-      if (group) {
+      selection.visible = Boolean(group?.visible);
+      if (selection.visible) {
         group.updateWorldMatrix(true, true);
         selection.setFromObject(group);
       }
@@ -112,8 +113,12 @@ export function sceneViewport(host, layout, choose) {
     function move(o) {
       const group = groups.get(o.id);
       if (!group) return;
-      group.position.set(o.x, 0, o.z);
-      group.rotation.y = ((o.rotation || 0) * Math.PI) / 180;
+      const transform = o.engineTransform ?? {};
+      const angles = transform.euler ?? [0, o.rotation ?? 0, 0];
+      group.position.set(o.x, transform.y ?? 0, o.z);
+      group.rotation.set(...angles.map(THREE.MathUtils.degToRad), 'YZX');
+      group.scale.fromArray(transform.scale ?? [1, 1, 1]);
+      group.visible = o.initialVisible !== false;
       selectedBox();
       draw();
     }
@@ -126,9 +131,24 @@ export function sceneViewport(host, layout, choose) {
       );
       const ray = new THREE.Raycaster();
       ray.setFromCamera(mouse, camera);
-      let hit = ray.intersectObjects(targets, true)[0]?.object;
+      const selection = ray.intersectObjects(targets.filter(group => group.visible), true)[0];
+      let hit = selection?.object;
       while (hit && !hit.userData.instanceId) hit = hit.parent;
-      if (hit) choose(hit.userData.instanceId);
+      if (hit) {
+        let surface;
+        if (ready && layout.modelPreview && selection.face) {
+          const world = selection.object.matrixWorld.clone();
+          if (selection.object.isInstancedMesh && selection.instanceId != null) {
+            const instance = new THREE.Matrix4();
+            selection.object.getMatrixAt(selection.instanceId, instance);
+            world.multiply(instance);
+          }
+          const local = hit.matrixWorld.clone().invert();
+          const normal = selection.face.normal.clone().applyNormalMatrix(new THREE.Matrix3().getNormalMatrix(local.clone().multiply(world)));
+          surface = { point: selection.point.clone().applyMatrix4(local).toArray(), normal: normal.toArray() };
+        }
+        choose(hit.userData.instanceId, surface);
+      }
     }
     function disposeObject(root) {
       const textures = new Set(),
@@ -231,7 +251,13 @@ export function sceneViewport(host, layout, choose) {
           }
           group.remove(preview);
           disposeObject(preview);
-          group.add(model.scene);
+          if (o.modelMount && !layout.modelPreview) {
+            const mount = new THREE.Group();
+            mount.position.fromArray(o.modelMount.position);
+            mount.scale.fromArray(o.modelMount.scale);
+            group.add(mount);
+            mount.add(model.scene);
+          } else group.add(model.scene);
           selectedBox();
           draw();
         } catch {
@@ -246,14 +272,33 @@ export function sceneViewport(host, layout, choose) {
       : placeholders
         ? `${placeholders} 个物件使用占位体 · 拖动旋转`
         : '三维预览 · 拖动旋转 / 滚轮缩放';
-    if (ready && !resetCamera()) {
+    if (ready && !resetCamera() && targets.some(group => group.visible)) {
       const bounds = new THREE.Box3();
-      targets.forEach((g) => bounds.expandByObject(g));
+      targets.filter(g => g.visible).forEach(g => bounds.expandByObject(g));
       const center = bounds.getCenter(new THREE.Vector3());
       const size = bounds.getSize(new THREE.Vector3());
-      const distance = Math.max(2.2, size.length() * 1.5);
+      const direction = layout.modelPreview
+        ? new THREE.Vector3(0.35, 0.24, 1).normalize()
+        : new THREE.Vector3(0.9, 0.8, 1.1).normalize();
+      let distance = Math.max(2.2, size.length() * 1.5);
+      if (layout.modelPreview) {
+        const right = new THREE.Vector3().crossVectors(camera.up, direction).normalize();
+        const up = new THREE.Vector3().crossVectors(direction, right);
+        const tangent = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+        // Fit the eight corners to the viewport, including each corner's depth.
+        distance = 0;
+        for (const x of [-0.5, 0.5]) for (const y of [-0.5, 0.5]) for (const z of [-0.5, 0.5]) {
+          const corner = new THREE.Vector3(size.x * x, size.y * y, size.z * z);
+          const frame = Math.max(Math.abs(corner.dot(right)) / camera.aspect, Math.abs(corner.dot(up)));
+          distance = Math.max(distance, corner.dot(direction) + 1.16 * frame / tangent);
+        }
+        distance = Math.max(distance, 0.01);
+        controls.minDistance = distance * 0.1;
+        camera.near = Math.max(0.00001, distance / 1000);
+        grid.position.y = bounds.min.y - size.y * 0.01;
+      }
       controls.target.copy(center);
-      camera.position.copy(center).add(new THREE.Vector3(0.9, 0.8, 1.1).normalize().multiplyScalar(distance));
+      camera.position.copy(center).addScaledVector(direction, distance);
       camera.far = Math.max(500, distance * 6);
       camera.updateProjectionMatrix();
       controls.maxDistance = Math.max(40, distance * 6);

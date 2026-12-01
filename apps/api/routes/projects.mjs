@@ -1,3 +1,6 @@
+import { getProjectAssetCard, editProjectAssetCard } from '../../../workflows/asset-cards.mjs';
+import { editSceneFloors } from '../../../workflows/scene-floors.mjs';
+import { visualBinding } from '../../../capabilities/mcp/client/scene-projection.mjs';
 import { problem } from '../../../core/errors.mjs';
 import { log } from '../../../core/events.mjs';
 import { stageWitness } from '../../../review/scene-review.mjs';
@@ -15,6 +18,15 @@ export async function projectRoute(req, res, path, { repo, harness, env }) {
   const route = /^\/api\/projects\/([a-z0-9-]+)(?:\/([a-z-]+)(?:\/([^/]+))?)?$/.exec(path);
   if (route) {
     const [, id, op, key] = route;
+    if (op === 'asset-card' && key) {
+      if (method === 'GET') return json(res, await getProjectAssetCard(repo, id, key));
+      if (method === 'PATCH') {
+        const card = await editProjectAssetCard(repo, id, key, await body(req));
+        harness.kick();
+        return json(res, card);
+      }
+      throw problem(405, '模型说明卡支持 GET 和 PATCH。');
+    }
     if (!op && method === 'GET') return json(res, repo.get(id));
     if (op === 'approvals' && method === 'GET') {
       repo.get(id);
@@ -43,6 +55,11 @@ export async function projectRoute(req, res, path, { repo, harness, env }) {
     if (method === 'POST' || method === 'PATCH') {
       const input = await body(req);
       if (method === 'PATCH' && op === 'spec') return json(res, await harness.workbench.edit(id, input));
+      if (method === 'PATCH' && op === 'scene-floors' && !key) {
+        const project = editSceneFloors(repo,id,input);
+        harness.kick();
+        return json(res,project);
+      }
       if (method === 'PATCH' && op === 'scene') return json(res, harness.manualScene(id, input));
       if (method === 'POST')
         switch (op) {
@@ -95,7 +112,7 @@ export async function projectRoute(req, res, path, { repo, harness, env }) {
                   current.engineReceipt = receipt;
                   current.syncedBindings = {
                     engineVersion: receipt.engineVersion, sceneVersion: receipt.sceneVersion,
-                    objects: p.scene.objects.map(({ id, modelUrl, assetVersion }) => ({ id, modelUrl, assetVersion })),
+                    objects: p.scene.objects.map(visualBinding),
                   };
                   recordSceneProgress(current, 'synced', '编辑器已保存同步的场景。', {
                     scenePath: receipt.scenePath, sceneVersion: receipt.sceneVersion, engineVersion: receipt.engineVersion,

@@ -1,5 +1,6 @@
 import { $, api, at, closeDialog, errorBox, html, id, notice, readFile, showDialog, url } from '../ui.js';
 import { sceneViewport } from './scene-view.js';
+import { assetCardPanel, wireAssetCard } from './asset-card.js';
 import { icon } from '../icons.js';
 
 const stages = {
@@ -606,6 +607,7 @@ function modelPanel(p, a, s) {
           ? '<footer class="mw-footer">' + action('regenerate', '反馈并重新生成') + '</footer>'
           : ''),
     ) +
+    (src && src === fileUrl ? assetCardPanel(src) : '') +
     (fileUrl || canReplace(p, a)
       ? card(
           '用 Blender 修改',
@@ -778,7 +780,8 @@ function content(p, s) {
   const a = assets(p).find((item) => item.id === s.assetId);
   if (!a) return overview(p, s);
   const heading = detailHeader(p, a, s);
-  if (a.match?.status !== 'new') return heading + lookupPanel(p, a);
+  if (a.match?.status !== 'new') return heading + lookupPanel(p, a) +
+    (s.stage === 'model' && a.match?.status === 'reuse' && a.match.url ? assetCardPanel(a.output?.url || a.match.url) : '');
   const t = task(p, a, s.stage);
   const retry = t && t.op !== 'review' && ['failed', 'blocked'].includes(t.status) && !a.productionPaused;
   const message = assetStatusNote(p, a, s.stage);
@@ -946,7 +949,7 @@ export function wireModels(initial, refresh, state = {}) {
     busy = false,
     ownsDialog = false,
     deferredRefresh = false;
-  let view = null,
+  let calibration = null, view = null,
     drag = false,
     lastViewInput = 0;
   const base = '/api/projects/' + id(initial.id);
@@ -972,6 +975,8 @@ export function wireModels(initial, refresh, state = {}) {
     return control(target, op, details);
   }
   function showFiles() {
+    const panel = $('[data-size-card]', host);
+    calibration = panel ? wireAssetCard(panel, live.id, selectedAsset().id) : null;
     host.querySelectorAll('[data-mw-brief]').forEach((node) => {
       cachedFile(node.dataset.mwBrief)
         .then((file) => {
@@ -1004,8 +1009,8 @@ export function wireModels(initial, refresh, state = {}) {
       const a = selectedAsset();
       view = sceneViewport(
         canvas,
-        { objects: [{ id: a.id, name: a.name, modelUrl: canvas.dataset.mwCanvas, x: 0, z: 0, rotation: 0 }] },
-        () => {},
+        { modelPreview: true, objects: [{ id: a.id, name: a.name, modelUrl: canvas.dataset.mwCanvas, x: 0, z: 0, rotation: 0 }] },
+        (_instanceId, hit) => calibration?.pick(hit),
       );
       canvas.onpointerdown = () => {
         drag = true;
@@ -1347,7 +1352,7 @@ export function wireModels(initial, refresh, state = {}) {
   return {
     snapshot,
     dirty: () =>
-      busy || (ownsDialog && dialog.open) || drag || (lastViewInput && Date.now() - lastViewInput < 1800),
+      busy || calibration?.dirty() || (ownsDialog && dialog.open) || drag || (lastViewInput && Date.now() - lastViewInput < 1800),
     destroy() {
       dead = true;
       view?.destroy();

@@ -1,3 +1,4 @@
+import { contractPrompt, localSceneContract, normalizeSceneContract } from './scene-requirements.mjs';
 import { problem } from '../../core/errors.mjs';
 import { askModel } from '../../capabilities/models/gateway.mjs';
 import { assetRequirements } from '../../assets/asset-requirements.mjs';
@@ -141,6 +142,9 @@ export function validateSpec(raw) {
     const parts = Array.isArray(a.parts) && a.parts.length ? a.parts : partDefaults(kind);
     if (parts.length > 24 || parts.some((p) => typeof p !== 'string' || p.length > 64 || !p.trim()))
       throw problem(422, '分件要求无效。');
+    if (a.targetDimensions !== undefined && (!Array.isArray(a.targetDimensions) || a.targetDimensions.length !== 3 ||
+        !a.targetDimensions.every(n => Number.isFinite(n) && n > 0 && n <= 1000)))
+      throw problem(422, '模型参考尺寸需要三个正数，以米为单位。');
     const instances = a.instances ?? 1;
     if (!Number.isInteger(instances) || instances < 1 || instances > 12)
       throw problem(422, '每种模型需 1–12 个场景实例。');
@@ -150,6 +154,7 @@ export function validateSpec(raw) {
       kind,
       parts: [...new Set(parts)],
       instances,
+      ...(a.targetDimensions ? {targetDimensions: [...a.targetDimensions]} : {}),
       description: String(a.description || a.name).slice(0, 1000),
       requirements: assetRequirements(a.requirements, String(a.description || a.name)),
       reusePolicy: a.reusePolicy === 'new' || forceNew(String(a.description || '')) ? 'new' : 'auto',
@@ -172,6 +177,7 @@ export function validateSpec(raw) {
   }
   return {
     revision: 1,
+    ...normalizeSceneContract(raw, assets),
     summary: String(raw.summary || '').slice(0, 1500),
     assets,
     overlapPairs,
@@ -192,10 +198,11 @@ export async function parseSpec(brief, mode, env) {
     const result = await askModel(
       env,
       'main',
-      '你是制作规划 Agent，从需求单提取美术制作规格。生成 summary、rules、sceneNotes、acceptance、assumptions 以及 assets。每款模型一项，每项 id 为英文小写字母数字或横线，name 中文，kind（oven/counter/apple/coffee/prop 等）、instances 整数、parts 列需求明确指定的可动或交互节点，无此要求时用 body、description。每项 requirements 包含原文明示的 colors、excludedColors、uses、excludedUses、details（外观与材质），均为字符串数组。要求该模型新做或禁用复用时写 reusePolicy=new。输出 sceneItems，每项用 assetKey 引用资产，并给 layoutNotes（此物件的布局要求）和 acceptance（此物件的验收条件），实例 ID 由后端分配。只对明确许可的叠放对象输出 overlapPairs（二元素资产 ID 数组的列表）。区分原文和推断。',
+      '你是制作规划 Agent，从需求单提取美术制作规格。生成 summary、rules、sceneNotes、acceptance、assumptions 以及 assets。每款模型一项，每项 id 为英文小写字母数字或横线，name 中文，kind（oven/counter/apple/coffee/prop 等）、instances 整数、parts 列需求明确指定的可动或交互节点，无此要求时用 body、description。每项 requirements 包含原文明示的 colors、excludedColors、uses、excludedUses、details（外观与材质），均为字符串数组。要求该模型新做或禁用复用时写 reusePolicy=new。输出 sceneItems，每项用 assetKey 引用资产，并给 layoutNotes（此物件的布局要求）和 acceptance（此物件的验收条件），实例 ID 由后端分配。只对明确许可的叠放对象输出 overlapPairs（二元素资产 ID 数组的列表）。整场环境用 environment。原文明示完整宽高深时写入 targetDimensions（宽、高、深，单位米）。区分原文和推断。' + contractPrompt,
       { brief },
     );
     const spec = validateSpec(result);
+    if (!result.sceneRequirements && !result.spatial) Object.assign(spec, localSceneContract([brief], spec.assets));
     for (const a of spec.assets) {
       const source = sourceForAsset(brief, [a.name, ...(LABELS.get(a.kind)?.tags || [])]);
       a.requirements = assetRequirements(a.requirements, source);
@@ -257,6 +264,7 @@ export async function parseSpec(brief, mode, env) {
     );
   return validateSpec({
     summary: brief,
+    ...localSceneContract([brief], assets),
     assets,
     overlapPairs: explicitOverlapPairs(brief, assets),
     rules: [],

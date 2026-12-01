@@ -63,7 +63,7 @@ export function enqueueFeedback(repo, id, input, usesEditor) {
   if (!feedback || input.feedback.length > 3000) throw problem(400, '请提供 1–3000 字的美术反馈。');
   const explicitKey = keyFor(input);
   const scope = {};
-  for (const key of ['editableIds', 'lockedIds', 'allowCamera', 'allowLight'])
+  for (const key of ['editableIds', 'lockedIds', 'allowCamera', 'allowLight', 'operations'])
     if (input[key] !== undefined) scope[key] = input[key];
   const hasScope = Object.keys(scope).length > 0;
   const signature = digest([feedback, input.version, scope]);
@@ -90,6 +90,7 @@ export function enqueueFeedback(repo, id, input, usesEditor) {
         row.allowLight = true;
       }
       const permissions = sceneEditScope(objects, { ...row, mode: 'feedback' });
+      row.operations = permissions.operations;
       if (usesEditor(p) || !p.scene || localFeedbackPatch(p.scene, feedback, permissions.ids)) {
         const item = task('feedback', ['layout']);
         item.key += ':' + digest(key);

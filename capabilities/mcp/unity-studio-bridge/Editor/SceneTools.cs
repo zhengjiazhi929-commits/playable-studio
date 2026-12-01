@@ -61,14 +61,19 @@ namespace PlayableStudio.Editor
         static void ValidateSlot(StudioSceneBindings binding, Slot s, JToken item)
         {
             if (s == null || s.id != (string)item["id"] || !s.transform || s.transform.parent != binding.transform ||
-                !s.mount || s.mount.parent != s.transform || !s.visual || s.visual.transform.parent != s.mount ||
-                !s.visual.activeInHierarchy || s.anchors == null || s.anchors.Length != List(item, "anchors").Count ||
+                !s.mount || s.mount.parent != s.transform || !s.visual || s.visual.transform.parent != (s.calibration ? s.calibration : s.mount) ||
+                (s.calibration && (!s.calibration.gameObject.activeSelf || s.calibration.parent != s.mount)) ||
+                (item["modelMount"] != null && (s.mount.localPosition != Vector3.zero ||
+                    s.mount.localRotation != Quaternion.identity || s.mount.localScale != Vector3.one ||
+                    !s.calibration || s.calibration.localRotation != Quaternion.identity)) ||
+                !s.visual.activeSelf || !s.mount.gameObject.activeSelf ||
+                (item["initialVisible"] == null && !s.visual.activeInHierarchy) || s.anchors == null || s.anchors.Length != List(item, "anchors").Count ||
                 s.anchors.Any(a => !a || a.parent != s.transform))
                 throw new SceneConflict("实例、外观或交互锚点的绑定已变更。");
             if (s.renderers == null || s.renderers.Length == 0 || s.meshes == null || s.renderers.Length != s.meshes.Length ||
                 s.renderers.Where((r, i) => !r || !r.transform.IsChildOf(s.visual.transform) ||
                      !s.meshes[i] || ModelAssets.MeshOf(r) != s.meshes[i]).Any() ||
-                !s.renderers.Any(r => r.enabled && r.gameObject.activeInHierarchy))
+                !s.renderers.Any(r => r.enabled && (r.gameObject.activeInHierarchy || (!s.transform.gameObject.activeSelf && item["initialVisible"] != null))))
                 throw new SceneConflict("实例的网格已替换或不可见。");
             if (ModelAssets.HasModel(item) && PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(s.visual) !=
                     ModelAssets.PathFor((string)item["modelUrl"]))
@@ -77,7 +82,7 @@ namespace PlayableStudio.Editor
 
         static JObject ReadDescription(StudioSceneBindings b)
         {
-            if (b.transform.localPosition != Vector3.zero || b.transform.localRotation != Quaternion.identity ||
+            if (!b.gameObject.activeInHierarchy || b.transform.localPosition != Vector3.zero || b.transform.localRotation != Quaternion.identity ||
                 b.transform.localScale != Vector3.one)
                 throw new SceneConflict("项目根节点是场景坐标原点。请将根节点的变换应用到实例并还原根节点后再读取。");
             var result = JObject.Parse(b.description);
@@ -102,6 +107,10 @@ namespace PlayableStudio.Editor
                 }
                 var p = Reflect(slot.transform.localPosition);
                 var e = Angles(slot.transform.localRotation);
+                if (item["initialVisible"] != null) item["initialVisible"] = slot.transform.gameObject.activeSelf;
+                if (item["modelMount"] != null && !slot.calibration) throw new SceneConflict("缺少模型校准节点。");
+                if (item["modelMount"] != null) item["modelMount"] = new JObject {
+                    ["position"] = Json(Reflect(slot.calibration.localPosition)), ["scale"] = Json(slot.calibration.localScale) };
                 item["x"] = p.x;
                 item["z"] = p.z;
                 item["rotation"] = e.y;
@@ -208,8 +217,41 @@ namespace PlayableStudio.Editor
                 foreach (var item in init != null ? List(current, "objects") : looks)
                 {
                     var id = (string)item["id"];
-                    if (!slots[id].visual || !JToken.DeepEquals(item["modelUrl"], items[id]["modelUrl"]))
-                        SetVisual(slots[id], item, imports);
+                    var slot = slots[id];
+                    var calibrated = item["modelMount"] as JObject;
+                    if (calibrated != null) {
+                        if (!slot.calibration) {
+                            slot.calibration = Child("Studio Calibration", slot.mount).transform;
+                            if (slot.visual) {
+                                var t = slot.visual.transform;
+                                var pos = t.localPosition;
+                                var rotation = t.localRotation;
+                                var scale = t.localScale;
+                                Undo.SetTransformParent(t, slot.calibration, Op);
+                                t.localPosition = pos;
+                                t.localRotation = rotation;
+                                t.localScale = scale;
+                            }
+                        }
+                        Undo.RecordObject(slot.calibration, Op);
+                        slot.calibration.localPosition = Reflect(Vector(calibrated["position"]));
+                        slot.calibration.localScale = Vector(calibrated["scale"], 0.000001f, 10000);
+                        items[id]["modelMount"] = calibrated.DeepClone();
+                    } else {
+                        if (slot.calibration) {
+                            Undo.RecordObject(slot.calibration, Op);
+                            slot.calibration.localPosition = Vector3.zero;
+                            slot.calibration.localScale = Vector3.one;
+                        }
+                        ((JObject)items[id]).Remove("modelMount");
+                    }
+                    if (!slot.visual || !JToken.DeepEquals(item["modelUrl"], items[id]["modelUrl"]))
+                        SetVisual(slot, item, imports);
+                    if (item["initialVisible"] != null) {
+                        Undo.RecordObject(slots[id].transform.gameObject, Op);
+                        slots[id].transform.gameObject.SetActive((bool)item["initialVisible"]);
+                        items[id]["initialVisible"] = item["initialVisible"].DeepClone();
+                    }
                     items[id]["modelUrl"] = item["modelUrl"].DeepClone();
                     items[id]["assetVersion"] = item["assetVersion"].DeepClone();
                 }
@@ -275,6 +317,13 @@ namespace PlayableStudio.Editor
                 Text(item, "name");
                 Number(item["x"]); Number(item["z"]); Number(item["rotation"], -3600, 3600);
                 ModelAssets.ValidateBinding(item);
+                if (item["initialVisible"] != null && item["initialVisible"].Type != JTokenType.Boolean)
+                    throw new ArgumentException("实例可见性无效。");
+                if (item["modelMount"] != null) {
+                    Keys(item["modelMount"] as JObject, "position", "scale");
+                    Vector(item["modelMount"]["position"]);
+                    Vector(item["modelMount"]["scale"], 0.000001f, 10000);
+                }
                 if (item["engineTransform"] is JObject t)
                 {
                     Number(t["y"]); Vector(t["euler"], -3600, 3600); Vector(t["scale"]);
@@ -300,10 +349,17 @@ namespace PlayableStudio.Editor
             changed.Clear();
             foreach (var item in looks)
             {
-                Keys(item as JObject, "id", "modelUrl", "assetVersion");
+                Keys(item as JObject, "id", "modelUrl", "assetVersion", "modelMount", "initialVisible");
                 if (!ids.Contains(Text(item, "id")) || !changed.Add((string)item["id"]))
                     throw new ArgumentException("模型替换目标无效。");
                 ModelAssets.ValidateBinding(item);
+                if (item["initialVisible"] != null && item["initialVisible"].Type != JTokenType.Boolean)
+                    throw new ArgumentException("实例可见性无效。");
+                if (item["modelMount"] != null) {
+                    Keys(item["modelMount"] as JObject, "position", "scale");
+                    Vector(item["modelMount"]["position"]);
+                    Vector(item["modelMount"]["scale"], 0.000001f, 10000);
+                }
             }
             var cam = (JObject)scene["camera"].DeepClone();
             if (patch["camera"] != null) { Keys(patch["camera"] as JObject, "position", "target", "fov"); cam.Merge(patch["camera"], ReplaceArrays); }
@@ -407,6 +463,7 @@ namespace PlayableStudio.Editor
 
         static void SetVisual(Slot s, JToken item, Dictionary<string, GameObject> imports)
         {
+            var parent = s.calibration ? s.calibration : s.mount;
             if (s.visual)
             {
                 // A replacement may remove the old visual only, never the surrounding slot or mount.
@@ -423,13 +480,13 @@ namespace PlayableStudio.Editor
                 Undo.DestroyObjectImmediate(s.visual);
             }
             if (ModelAssets.HasModel(item))
-                s.visual = (GameObject)PrefabUtility.InstantiatePrefab(imports[(string)item["modelUrl"]], s.mount);
+                s.visual = (GameObject)PrefabUtility.InstantiatePrefab(imports[(string)item["modelUrl"]], parent);
             else
             {
                 s.visual = GameObject.CreatePrimitive(PrimitiveType.Cube);
                 s.visual.name = "Placeholder";
                 UnityEngine.Object.DestroyImmediate(s.visual.GetComponent<Collider>());
-                s.visual.transform.SetParent(s.mount, false);
+                s.visual.transform.SetParent(parent, false);
                 s.visual.transform.localPosition = Vector3.up * 0.5f;
                 var pipeline = GraphicsSettings.currentRenderPipeline;
                 if (pipeline && pipeline.defaultMaterial) s.visual.GetComponent<Renderer>().sharedMaterial = pipeline.defaultMaterial;

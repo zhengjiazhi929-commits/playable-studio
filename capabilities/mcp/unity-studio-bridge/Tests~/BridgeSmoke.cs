@@ -55,14 +55,15 @@ namespace PlayableStudio.Editor
             first["initialize"] = JObject.Parse(@"{
                 'version':1, 'objects':[{'id':'slot','name':'Oven','kind':'oven','assetKey':'oven',
                 'x':1,'z':0,'rotation':0,'anchors':[{'id':'use','name':'Interaction','position':[0,0.5,0]}],
-                'modelUrl':null,'assetVersion':null}],
+                'modelUrl':null,'assetVersion':null,'initialVisible':false,'activePhases':['unlocked']}],
                 'camera':{'position':[3,3,5],'target':[0,0.5,0],'fov':40},
                 'light':{'euler':[-52,-34,0],'color':[255,242,218],'illuminance':64000}}");
             var built = SceneTools.Invoke("art_edit_scene", first);
             Assert((bool)built["saved"] && (string)built["lastRequestId"] == "build", "建场回执");
             var b = scene.GetRootGameObjects().Single().GetComponent<StudioSceneBindings>();
             var slot = b.slots.Single();
-            Assert(slot.visual.GetComponent<MeshRenderer>() && slot.visual.name == "Placeholder", "原生占位体");
+            Assert(slot.visual.GetComponent<MeshRenderer>() && slot.visual.name == "Placeholder" &&
+                !slot.transform.gameObject.activeSelf && !(bool)built["scene"]["objects"][0]["initialVisible"], "开局隐藏的原生占位体");
             var replay = SceneTools.Invoke("art_edit_scene", first);
             Assert((string)replay["engineVersion"] == (string)built["engineVersion"], "重复请求");
             var old = Command(built, "stale");
@@ -84,11 +85,14 @@ namespace PlayableStudio.Editor
             var bind = Command(moved, "bind");
             var bytes = File.ReadAllBytes(Path.Combine(projectDir, "oven.glb"));
             string url = "/files/" + ModelAssets.Digest(bytes);
-            bind["appearances"] = new JArray(new JObject { ["id"] = "slot", ["assetVersion"] = "oven-v1", ["modelUrl"] = url });
+            bind["appearances"] = new JArray(new JObject { ["id"] = "slot", ["assetVersion"] = "oven-v1", ["modelUrl"] = url,
+                ["modelMount"] = JObject.Parse(@"{'position':[0.1,-0.2,0.3],'scale':[0.65,0.65,0.65]}") });
             bind["models"][url] = Convert.ToBase64String(bytes);
             var bound = SceneTools.Invoke("art_edit_scene", bind);
             Assert(PrefabUtility.IsPartOfPrefabInstance(slot.visual) && slot.renderers.Any(r => r.sharedMaterial) &&
-                manual.transform.parent == slot.mount, "原生 GLB 预制体、材质、人工子节点");
+                Mathf.Approximately((float)bound["scene"]["objects"][0]["modelMount"]["scale"][0], 0.65f) &&
+                !(bool)bound["scene"]["objects"][0]["initialVisible"] && !slot.visual.activeInHierarchy &&
+                manual.transform.parent == slot.mount && slot.mount.localScale == Vector3.one, "原生 GLB 预制体、材质、人工子节点");
             EditorSceneManager.OpenScene(path, OpenSceneMode.Single);
             var reopened = Read();
             Assert((bool)reopened["saved"] && (string)reopened["scene"]["objects"][0]["modelUrl"] == url &&

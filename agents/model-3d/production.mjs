@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { measuredGeometry } from '../../workflows/asset-cards.mjs';
 import { currentModelFeedback } from '../../assets/model-feedback.mjs';
 import { stageModelReview } from '../../review/model-review.mjs';
 import { artBrief } from './art-brief.mjs';
@@ -58,6 +59,7 @@ export class ModelProductionAgent {
         if (!file) throw problem(422, '缺少已生成的模型文件。');
         const result = validateModel(repo.file(file.url).bytes, a);
         if (!result.ok) return this.repair(p, t, result.issues, env);
+        await measuredGeometry(repo, file.url);
         return completeWith((project, task) => stageModelReview(repo, project, task, file.url, result));
       }
       case 'review':
