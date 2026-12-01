@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto';
-import { measuredGeometry } from '../../workflows/asset-cards.mjs';
 import { currentModelFeedback } from '../../assets/model-feedback.mjs';
+import { measuredGeometry } from '../../workflows/asset-cards.mjs';
 import { stageModelReview } from '../../review/model-review.mjs';
+import { inspectCharacterRig } from '../../capabilities/tools/model-production/character-rig.mjs';
+import { isCharacterAsset, saveRigReport } from '../../review/character-rig.mjs';
 import { artBrief } from './art-brief.mjs';
 import { askModel } from '../../capabilities/models/gateway.mjs';
 import { maxMediaWaitMs } from '../../capabilities/models/media-jobs.mjs';
@@ -57,10 +59,17 @@ export class ModelProductionAgent {
       case 'import': {
         const file = lastFile(p, 'model', a.id);
         if (!file) throw problem(422, '缺少已生成的模型文件。');
-        const result = validateModel(repo.file(file.url).bytes, a);
+        const bytes = repo.file(file.url).bytes;
+        const result = validateModel(bytes, a);
         if (!result.ok) return this.repair(p, t, result.issues, env);
         await measuredGeometry(repo, file.url);
-        return completeWith((project, task) => stageModelReview(repo, project, task, file.url, result));
+        const rig = isCharacterAsset(a) ? await inspectCharacterRig(bytes) : null;
+        return completeWith((project, task) => {
+          if (rig) saveRigReport(project, assetRow(project, task), file.url, rig);
+          stageModelReview(repo, project, task, file.url, result);
+          if (rig && rig.status !== 'bound')
+            getTask(project, 'review:' + a.id).error = '角色绑定需要处理：' + rig.reason;
+        });
       }
       case 'review':
         return (s, j) => {

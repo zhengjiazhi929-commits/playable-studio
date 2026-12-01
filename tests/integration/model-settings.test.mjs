@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createServer } from 'node:http';
 import { createStudio } from '../../apps/api/server.mjs';
 
 async function fixture(t) {
@@ -49,6 +50,9 @@ async function fixture(t) {
     get app() {
       return app;
     },
+    get url() {
+      return url;
+    },
   };
 }
 
@@ -59,6 +63,166 @@ const provider = {
   apiKey: 'only-on-this-machine',
   concurrency: 4,
 };
+
+test('a saved provider can list its models before stage binding, without exposing secrets or following redirects', async t => {
+  const f = await fixture(t);
+  const requests = [];
+  let status = 200, payload = { data: [
+    { id: 'model-b', owned_by: 'private' }, { id: 'model-a' }, { id: 'model-b' }, {},
+  ] };
+  const upstream = createServer((req, res) => {
+    requests.push({ path: req.url, method: req.method, key: req.headers.authorization });
+    res.writeHead(status, { 'content-type': 'application/json', location: '/redirect-target' });
+    res.end(JSON.stringify(payload));
+  });
+  await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => upstream.close(resolve)));
+  const baseUrl = 'http://127.0.0.1:' + upstream.address().port + '/gateway/v1/';
+  const saved = await f.api({ revision: 0, providers: [{ ...provider, baseUrl }], stages: {} });
+  assert.equal(saved.status, 200);
+  const catalog = f.url + '/providers/team/models';
+  const listed = await fetch(catalog);
+  assert.equal(listed.status, 200);
+  assert.deepEqual(await listed.json(), { models: ['model-b', 'model-a'] });
+  assert.deepEqual(requests, [{ path: '/gateway/v1/models', method: 'GET', key: 'Bearer ' + provider.apiKey }]);
+  payload = { models: ['image-edit', '  ', 'image-edit'] };
+  assert.deepEqual(await (await fetch(catalog)).json(), { models: ['image-edit'] });
+  payload = { data: [] };
+  assert.deepEqual(await (await fetch(catalog)).json(), { models: [] });
+  payload = { error: provider.apiKey };
+  for (status of [200, 302, 401, 404, 429]) {
+    const error = await fetch(catalog);
+    assert.equal(error.status, 502);
+    assert.doesNotMatch(await error.text(), /only-on-this-machine|redirect-target/);
+  }
+  const count = requests.length;
+  assert.ok(requests.every(r => r.path === '/gateway/v1/models'));
+  assert.equal((await fetch(catalog, { method: 'POST' })).status, 405);
+  assert.equal((await fetch(f.url + '/providers/absent/models')).status, 404);
+  assert.equal(requests.length, count);
+  assert.deepEqual((await f.api()).data, saved.data);
+});
+
+test('a bare gateway origin falls back to its same-origin /v1/models only for an absent catalog or HTML website', async t => {
+  const f = await fixture(t);
+  let first;
+  const paths = [];
+  const upstream = createServer((req, res) => {
+    paths.push(req.url);
+    const [status, type, body] = req.url === '/models' ? first : [200, 'application/json', '{"data":[{"id":"working"}]}'];
+    res.writeHead(status, { 'content-type': type });
+    res.end(body);
+  });
+  await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => upstream.close(resolve)));
+  const baseUrl = 'http://127.0.0.1:' + upstream.address().port;
+  const saved = await f.api({ revision: 0, providers: [{ ...provider, baseUrl }], stages: {} });
+  const catalog = f.url + '/providers/team/models';
+  for (first of [
+    [200, 'text/html; charset=utf-8', '<!doctype html><title>Gateway</title>'],
+    [200, 'text/plain', ' <html></html>'],
+    [404, 'application/json', '{}'],
+    [405, 'text/html', '<html></html>'],
+  ]) {
+    const response = await fetch(catalog);
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { models: ['working'], catalogPath: '/v1/models' });
+    assert.deepEqual(paths.splice(0), ['/models', '/v1/models']);
+  }
+  for (first of [
+    [200, 'application/json', 'invalid'],
+    [401, 'text/html', '<html></html>'],
+    [403, 'application/json', '{}'],
+    [429, 'application/json', '{}'],
+  ]) {
+    assert.equal((await fetch(catalog)).status, 502);
+    assert.deepEqual(paths.splice(0), ['/models']);
+  }
+  assert.deepEqual((await f.api()).data, saved.data);
+});
+
+test('catalog fallback survives a restart but is invalidated by denied access or replacement credentials', async t => {
+  const f = await fixture(t);
+  let status = 200;
+  const upstream = createServer((req, res) => {
+    if (status === 0) return req.socket.destroy();
+    res.writeHead(status, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ data: [{ id: 'private-model' }] }));
+  });
+  await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => upstream.close(resolve)));
+  const baseUrl = 'http://127.0.0.1:' + upstream.address().port + '/v1';
+  let settings = (await f.api({ revision: 0, providers: [{ ...provider, baseUrl }], stages: {} })).data;
+  const read = () => fetch(f.url + '/providers/team/models');
+  const models = ['private-model'];
+  assert.deepEqual(await (await read()).json(), { models });
+  await f.open();
+  status = 0;
+  const offline = await (await read()).json();
+  assert.deepEqual(offline.models, models);
+  assert.equal(offline.stale, true);
+  assert.ok(Number.isFinite(Date.parse(offline.fetchedAt)));
+  status = 503;
+  assert.deepEqual(await (await read()).json(), offline);
+  for (const denied of [401, 403]) {
+    status = denied;
+    const rejected = await read();
+    assert.equal(rejected.status, 502);
+    assert.equal((await rejected.json()).code, 'CATALOG_FORBIDDEN');
+    assert.deepEqual((await f.api()).data.cachedCatalogs, {});
+    status = 503;
+    assert.equal((await read()).status, 502);
+    status = 200;
+    assert.deepEqual(await (await read()).json(), { models });
+  }
+  for (const replacement of [{ apiKey: 'new-key' }, { apiKey: 'new-key', baseUrl: baseUrl + '/alternate' }]) {
+    settings = (await f.api({ ...settings, providers: [{ ...settings.providers[0], ...replacement }] })).data;
+    assert.deepEqual(settings.cachedCatalogs, {});
+    status = 503;
+    assert.equal((await read()).status, 502);
+    status = 200;
+    assert.deepEqual(await (await read()).json(), { models });
+  }
+  assert.ok(Object.values((await f.api()).data.stages).every(stage => stage === null));
+  const rows = f.app.repo.db.prepare('SELECT * FROM provider_catalogs').all();
+  assert.equal(rows.length, 1);
+  assert.doesNotMatch(JSON.stringify(rows), /only-on-this-machine|new-key/);
+});
+
+test('settings returns only locally cached public catalog fields for providers whose credentials still work on this machine', async t => {
+  const f = await fixture(t);
+  const paths = [];
+  const upstream = createServer((req, res) => {
+    paths.push(req.url);
+    if (req.url !== '/v1/models') return res.writeHead(404).end();
+    res.writeHead(200, { 'content-type': 'application/json' }).end('{"data":[{"id":"available"}]}');
+  });
+  await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => upstream.close(resolve)));
+  const baseUrl = 'http://127.0.0.1:' + upstream.address().port;
+  const team = { ...provider, baseUrl };
+  const saved = (await f.api({ revision: 0, providers: [team, { ...team, id: 'empty' }], stages: {} })).data;
+  assert.deepEqual(saved.cachedCatalogs, {});
+  assert.deepEqual(paths, []);
+  assert.equal((await fetch(f.url + '/providers/team/models')).status, 200);
+  const snapshot = (await f.api()).data;
+  assert.deepEqual(Object.keys(snapshot.cachedCatalogs), ['team']);
+  const cache = snapshot.cachedCatalogs.team;
+  assert.ok(Number.isFinite(Date.parse(cache.fetchedAt)));
+  assert.deepEqual(cache, { models: ['available'], fetchedAt: cache.fetchedAt, catalogPath: '/v1/models' });
+  const { credential_tag } = f.app.repo.db.prepare('SELECT credential_tag FROM provider_catalogs WHERE provider=?').get('team');
+  f.app.repo.putProviderCatalog('team', credential_tag, { models: ['known'], partial: true, internal: 'private-field' });
+  const afterSave = (await f.api(snapshot)).data;
+  const partial = afterSave.cachedCatalogs.team;
+  assert.deepEqual(partial, { models: ['known'], partial: true, fetchedAt: partial.fetchedAt });
+  assert.doesNotMatch(JSON.stringify(afterSave), /private-field|only-on-this-machine|credential_tag|sealedKey/);
+  f.env.STUDIO_MODEL_SETTINGS_KEY_FILE = join(f.directory, 'another-machine', 'key');
+  await f.open();
+  const migrated = (await f.api()).data;
+  assert.equal(migrated.providers[0].hasKey, false);
+  assert.deepEqual(migrated.cachedCatalogs, {});
+  assert.deepEqual(paths, ['/models', '/v1/models']);
+});
 
 test('five independently persisted stage bindings preserve environment defaults and never return secrets', async (t) => {
   const f = await fixture(t);

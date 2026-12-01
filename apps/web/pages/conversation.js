@@ -111,7 +111,7 @@ export function wireChat(p, refresh) {
     draft.text = box.value;
     draft.target = scope.value;
     draft.slot = slot.value;
-    if (draft.model !== model.value) stage.value = '';
+    if (draft.model !== model.value) stage.innerHTML = modelStageOptions('');
     draft.model = model.value;
     draft.stage = stage.value;
     save(p.id, draft);

@@ -1,13 +1,18 @@
-import { getProjectAssetCard, editProjectAssetCard } from '../../../workflows/asset-cards.mjs';
-import { editSceneFloors } from '../../../workflows/scene-floors.mjs';
-import { visualBinding } from '../../../capabilities/mcp/client/scene-projection.mjs';
 import { problem } from '../../../core/errors.mjs';
 import { log } from '../../../core/events.mjs';
 import { stageWitness } from '../../../review/scene-review.mjs';
+import { visualBinding } from '../../../capabilities/mcp/client/scene-projection.mjs';
 import { syncToEngine } from '../../../capabilities/mcp/client/engine-bridge.mjs';
 import { exportScene } from '../../../capabilities/tools/scene/tools.mjs';
 import { body, json, send } from '../http.mjs';
 import { observeSceneWork, recordSceneProgress } from '../../../agents/level-design/progress.mjs';
+import { editSceneFloors } from '../../../workflows/scene-floors.mjs';
+import { editConceptProposal } from '../../../workflows/concept-proposals.mjs';
+import { saveSceneDraft } from '../../../workflows/scene-drafts.mjs';
+import { saveSceneBreakdown } from '../../../workflows/scene-breakdowns.mjs';
+import { saveGameSprites } from '../../../workflows/game-sprites.mjs';
+import { getProjectAssetCard, editProjectAssetCard } from '../../../workflows/asset-cards.mjs';
+import { characterRigView, editCharacterRig } from '../../../workflows/character-rig.mjs';
 
 export async function projectRoute(req, res, path, { repo, harness, env }) {
   const method = req.method;
@@ -26,6 +31,16 @@ export async function projectRoute(req, res, path, { repo, harness, env }) {
         return json(res, card);
       }
       throw problem(405, '模型说明卡支持 GET 和 PATCH。');
+    }
+    if (op === 'character-rig' && key) {
+      if (method === 'GET') return json(res, characterRigView(repo.get(id), key));
+      if (method === 'POST') {
+        const input = await body(req);
+        const view = await editCharacterRig(repo, id, key, input, env);
+        if (input.action === 'adopt' && repo.get(id).status !== 'draft') harness.kick();
+        return json(res, view);
+      }
+      throw problem(405, '角色绑定接口支持 GET 和 POST。');
     }
     if (!op && method === 'GET') return json(res, repo.get(id));
     if (op === 'approvals' && method === 'GET') {
@@ -74,9 +89,17 @@ export async function projectRoute(req, res, path, { repo, harness, env }) {
           case 'matches':
             return json(res, harness.resolve(id, input));
           case 'replacement':
-            return json(res, harness.replaceFailedAsset(id, input));
+            return json(res, await harness.replaceFailedAsset(id, input));
           case 'model-production':
             return json(res, await harness.takeOverModel(id, input));
+          case 'concept-proposal':
+            return json(res, editConceptProposal(repo, id, input));
+          case 'scene-drafts':
+            return json(res, saveSceneDraft(repo, id, input));
+          case 'scene-breakdowns':
+            return json(res, saveSceneBreakdown(repo, id, input));
+          case 'game-sprites':
+            return json(res, saveGameSprites(repo, id, input));
           case 'model-review':
             return json(res, await harness.reviewModel(id, input));
           case 'witness':

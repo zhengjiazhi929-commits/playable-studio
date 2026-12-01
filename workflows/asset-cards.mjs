@@ -2,16 +2,8 @@ import { compactCard } from '../storage/model-geometry.mjs';
 import { measureModel } from '../capabilities/tools/model-production/asset-card.mjs';
 import { problem } from '../core/errors.mjs';
 import { log } from '../core/events.mjs';
-import { getTask, hasSceneClaim, lastFile, recompute, task } from '../core/task-state.mjs';
-
-function productionModel(project, asset) {
-  if (asset.output?.url) return asset.output;
-  if (asset.modelCandidate?.status === 'pending') return { url: asset.modelCandidate.url, version: asset.modelCandidate.version };
-  if (asset.match?.status === 'reuse' && asset.match.url) return { url: asset.match.url, version: asset.match.version };
-  const file = lastFile(project, 'model', asset.id);
-  if (!file) return null;
-  return { url: file.url, version: file.version ?? project.artifacts.filter(f => f.kind === 'model' && f.assetKey === asset.id).indexOf(file) + 1 };
-}
+import { getTask, hasSceneClaim, recompute, task } from '../core/task-state.mjs';
+import { productionModel } from '../review/character-rig.mjs';
 
 const active = new WeakMap();
 export async function measuredGeometry(repo, url) {

@@ -1,6 +1,7 @@
 import { problem } from '../core/errors.mjs';
 import { log, now } from '../core/events.mjs';
 import { imageUpload } from '../storage/files.mjs';
+import { requireRig } from './character-rig.mjs';
 import { needsReuseDecision } from './model-review.mjs';
 import { checkScene } from '../capabilities/tools/scene/spatial.mjs';
 
@@ -20,6 +21,7 @@ export function auditScene(project, repo) {
     if (!card || card.url !== selected.url) throw problem(422, asset.name + ' 的选用版本与资产目录不一致。');
     if (needsReuseDecision(project, asset, card, repo))
       throw problem(422, asset.name + ' 在旧流程中被自动复用，其外观尚未获美术确认。');
+    requireRig(project, asset, card.url);
     if (repo.file(card.url).mime !== 'model/gltf-binary')
       throw problem(422, asset.name + ' 的正式资产文件类型错误。');
     for (let i = 1; i <= asset.instances; i++) {

@@ -136,5 +136,16 @@
   .scw-frame { min-height: 220px; aspect-ratio: auto; height: clamp(220px, calc(100dvh - 485px), 295px); }
 }
 
+.scw-toolbar:has(.scw-stages) { flex-wrap: wrap; }
+.scw-stages { margin-right: auto; }
+.scw-stages button { white-space: nowrap; }
+.scw-frame .scene-preview > svg { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; }
+.scw-frame .scw-locked[data-render-state=ready] .scene-caption,
+.scw-frame:has([data-render-state=error]) .scw-frame-label { display: none; }
+.scw-frame [data-render-state=error] .scene-caption { display: block; inset: 50% auto auto 50%; transform: translate(-50%, -50%); }
+.scw-draft-input { display: grid; grid-template-columns: minmax(7em, 1fr) minmax(0, 2fr); gap: 10px; }
+.scw-draft-input input { min-width: 0; width: 100%; }
+.scw-frame:has([data-renderer=svg]) .scw-frame-label::after { content: " · 轻量预览"; }
+
 .scw-scope-object { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; }
 .scw-scope-object select { width: auto; }

@@ -2,6 +2,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { problem } from '../../core/errors.mjs';
 import { ModelSecrets } from '../../storage/model-secrets.mjs';
+import { catalogCredentialTag } from './model-catalog.mjs';
 
 export const modelStages = Object.freeze(['planning', 'brief', 'concept', 'model', 'scene']);
 const mediaStages = new Set(['concept', 'model']);
@@ -71,10 +72,20 @@ export class ModelSettings {
   }
 
   publicView(state = this.state()) {
-    const providers = state.providers.map(({ sealedKey, ...provider }) => ({
-      ...provider,
-      hasKey: Boolean(this.secrets.decrypt({ ...provider, sealedKey })),
-    }));
+    const cachedCatalogs = Object.create(null);
+    const providers = state.providers.map(({ sealedKey, ...provider }) => {
+      const hasKey = Boolean(this.secrets.decrypt({ ...provider, sealedKey }));
+      const cached = hasKey && this.repo.providerCatalog(provider.id, catalogCredentialTag(sealedKey));
+      if (cached) {
+        cachedCatalogs[provider.id] = {
+          models: cached.models,
+          fetchedAt: cached.fetchedAt,
+          ...(cached.catalogPath && { catalogPath: cached.catalogPath }),
+          ...(cached.partial && { partial: true }),
+        };
+      }
+      return { ...provider, hasKey };
+    });
     const inherited = Object.fromEntries(
       modelStages.map((stage) => {
         const { baseUrl, model, configured } = envRoute(this.env, stage);
@@ -87,13 +98,17 @@ export class ModelSettings {
         return [stage, { configured, baseUrl: address, model }];
       }),
     );
-    return { revision: state.revision, providers, stages: state.stages, defaults: inherited };
+    return { revision: state.revision, providers, stages: state.stages, defaults: inherited, cachedCatalogs };
   }
 
   resolveProvider(providerId, stage, state = this.state()) {
     if (!modelStages.includes(stage)) throw problem(400, '未知模型环节。');
     const inherited = envRoute(this.env, stage);
     if (inherited.providerId === providerId) return inherited;
+    return this.savedProvider(providerId, state);
+  }
+
+  savedProvider(providerId, state = this.state()) {
     const provider = state.providers.find((p) => p.id === providerId);
     if (!provider) return null;
     const apiKey = this.secrets.decrypt(provider);
@@ -177,6 +192,10 @@ export class ModelSettings {
           'MODEL_PROVIDER_BUSY',
         );
       const next = { providers, stages };
+      for (const oldProvider of old.providers) {
+        const current = providers.find(p => p.id === oldProvider.id);
+        if (current?.sealedKey !== oldProvider.sealedKey) this.repo.deleteProviderCatalog(oldProvider.id);
+      }
       this.repo.putModelSettings(old.revision + 1, next);
       return this.publicView({ revision: old.revision + 1, ...next });
     });

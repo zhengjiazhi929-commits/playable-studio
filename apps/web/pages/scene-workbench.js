@@ -1,10 +1,12 @@
-import { editFloorDialog, floorReview } from './scene-floors.js';
 import { $, api, at, checkConnections, closeDialog, editorConnection, errorBox, html, id, notice, readFile, showDialog, url } from '../ui.js';
 import { icon as studioIcon } from '../icons.js';
+import { editFloorDialog, floorReview } from './scene-floors.js';
 import { sceneViewport } from './scene-view.js';
 
 const apiRoot = p => '/api/projects/' + id(p.id);
 const engineName = p => p.engine === 'unity' ? 'Unity' : 'Cocos Creator';
+const latestDraft = p => p.sceneDrafts?.at(-1);
+const previewDraft = p => p.scene ? null : latestDraft(p);
 const objectsOf = p => p.scene?.objects || [];
 const finished = p => ['review', 'complete'].includes(p.status);
 const currentWitness = p => p.witness && p.scene && p.witness.version === p.scene.version && url(p.witness.url) ? p.witness : null;
@@ -35,6 +37,7 @@ function stage(p) {
   if (p.sceneControl?.paused) return ['地编已暂停', 'amber'];
   if (p.status === 'complete') return ['已通过美术验收', 'green'];
   if (p.status === 'review') return ['待美术验收', 'amber'];
+  if (previewDraft(p)) return ['布局草稿', 'blue'];
   if (p.status === 'draft') return ['未开始', 'neutral'];
   if (p.sceneProgress?.stage === 'failed' || p.status === 'attention') return ['待处理', 'amber'];
   return ['地编进行中', 'blue'];
@@ -45,13 +48,13 @@ function progress(p) {
   const error = (p.tasks || []).find(t => t.role === 'scene' && ['failed', 'blocked'].includes(t.status));
   const archived = p.status === 'complete';
   const check = [...(p.artifacts || [])].reverse().find(a => a.kind === 'scene-check' && !a.superseded);
-  const witness = currentWitness(p);
+  const witness = currentWitness(p), draft = previewDraft(p);
   const dependencies = assets.filter(a => !objects.some(o => o.assetKey === a.id && o.modelUrl)).map(a => a.name);
   const steps = [
-    ['场景布局', p.scene ? 'done' : task('layout')?.status],
-    ['目标镜头', witness?.source === 'engine' ? 'done' : null, witness?.source === 'engine' ? '已取回' : p.scene?.camera ? '已设置' : '待设置'],
+    ['场景布局', p.scene || draft ? 'done' : task('layout')?.status, draft ? '草稿 v' + draft.version : ''],
+    ['目标镜头', witness?.source === 'engine' || draft ? 'done' : null, witness?.source === 'engine' ? '已取回' : draft ? '草稿镜头' : p.scene?.camera ? '已设置' : '待设置'],
     ['替换占位模型', objects.length && bound === objects.length ? 'done' : bound ? 'running' : null,
-      objects.length ? bound + ' / ' + objects.length : '等待模型'],
+      objects.length ? bound + ' / ' + objects.length : draft ? '待正式绑定' : '等待模型'],
     ['核对场景资产', task('check')?.status],
   ];
   const requirements = (p.spec?.sceneItems || []).flatMap(item => item.acceptance || []);
@@ -99,7 +102,11 @@ function actions(p, services) {
   const fromEditor = (p.scene || p.pendingSceneEdit) && (managed(p, services) || p.engineReceipt);
   let title, help, controls;
   if (p.status === 'draft') {
-    title = '开始搭建场景'; help = '启动生产后，地编会根据已解析的需求准备首版布局。'; controls = '<a class="scw-btn scw-primary" href="#/p/' + id(p.id) + '/overview">查看项目规格</a>';
+    const draft = previewDraft(p);
+    title = draft ? '核对布局草稿' : '开始搭建场景';
+    help = draft ? '选择布局阶段，核对镜头、动线与物件摆放。' : '可先导入本地布局，查看各阶段的摆放与镜头。';
+    controls = (draft ? button('feedback', icon('message') + '反馈给地编') : '<a class="scw-btn" href="#/p/' + id(p.id) + '/overview">查看项目规格</a>') +
+      (p.plannedAt ? button('import-draft', draft ? '导入新版布局' : '导入布局草稿', true) : '');
   } else if (paused) {
     title = pending ? '正在等待地编暂停' : '美术接手中';
     help = pending ? '当前批次结束后即可手动调整。' : fromEditor ?
@@ -136,19 +143,20 @@ function feedbackRows(p) {
     ${row.error ? `<p>${html(row.error)}</p>` : ''}</div>${row.status === 'manual' && p.scene ? button('manual', '处理这条意见', false, 'data-row="' + html(row.id) + '"') : ''}</article>`).join('')}</section>`;
 }
 export function sceneHTML(p, services = {}) {
-  const scene = p.scene, witness = currentWitness(p), [status, tone] = stage(p);
+  const scene = p.scene, draft = previewDraft(p), witness = currentWitness(p), [status, tone] = stage(p);
   const editor = engineName(p), engineLabel = editorStatus(p, services).label;
   const lastSceneEvent = [...(p.events || [])].reverse().find(e => e.kind === 'scene-stage' || e.kind === 'manual' && e.message?.includes('人工摆放'));
   const desc = (p.spec?.assets || []).map(a => a.name).slice(0, 5).join('、');
   return `<div class="scene-workbench" data-project="${html(p.id)}"><div class="scw-breadcrumb"><a href="#/p/${id(p.id)}/overview">项目内容</a><span>›</span>地编<span>›</span>${html(p.title)}</div><header class="scw-heading"><div><div class="scw-heading-line"><h1>场景工作台</h1><span class="scw-status ${tone}">${status}</span></div><p>${html([p.title, desc].filter(Boolean).join(' · '))}</p></div>
     <button type="button" class="scw-engine" data-scw-act="engine" title="查看引擎连接与现场">${icon('monitor')}${editor} · <span data-editor-status>${html(engineLabel)}</span></button></header>
     <section class="scw-card scw-preview"><div class="scw-toolbar"><div class="scw-toggle" aria-label="预览视角">
-    <button type="button" data-scw-view="camera" ${scene ? '' : 'disabled'}>${icon('camera')}玩家主镜头</button>
-    <button type="button" data-scw-view="free" ${scene ? '' : 'disabled'}>${icon('eye')}自由查看</button></div>
-    <button type="button" class="scw-version" data-scw-act="versions" data-scene-versions>${icon('clock')}${scene ? (finished(p) ? '本次验收版本' : '当前场景版本') + ' v' + html(scene.version) : '场景版本'}</button></div>
-    <div class="scw-visual-row"><div class="scw-frame">${scene ? `<div id="viewport" class="scene-preview"></div>${witness ? `<img class="scw-witness" src="${html(url(witness.url))}" alt="${html(sourceLabel(witness))}，场景 v${html(scene.version)}" hidden>` : ''}
+    <button type="button" data-scw-view="camera" ${scene || draft ? '' : 'disabled'}>${icon('camera')}玩家主镜头</button>
+    <button type="button" data-scw-view="free" ${scene || draft ? '' : 'disabled'}>${icon('eye')}自由查看</button></div>
+    ${draft ? `<div class="scw-toggle scw-stages" role="group" aria-label="布局阶段">${draft.stages.map(st => `<button type="button" data-scw-stage="${html(st.id)}">${html(st.label)}</button>`).join('')}</div>` : ''}
+    <button type="button" class="scw-version" data-scw-act="versions" data-scene-versions>${icon('clock')}${scene ? (finished(p) ? '本次验收版本' : '当前场景版本') + ' v' + html(scene.version) : draft ? '布局草稿 v' + html(draft.version) : '场景版本'}</button></div>
+    <div class="scw-visual-row"><div class="scw-frame">${scene || draft ? `<div id="viewport" class="scene-preview"></div>${witness ? `<img class="scw-witness" src="${html(url(witness.url))}" alt="${html(sourceLabel(witness))}，场景 v${html(scene.version)}" hidden>` : ''}
     <span class="scw-frame-label" hidden></span>` : `<div class="scw-empty">${icon('layers')}<strong>${p.status === 'draft' ? '尚未生成场景' : '等待首版场景'}</strong><span>${html(p.sceneProgress?.label || '生成后可在这里查看布局与镜头。')}</span></div>`}</div>${progress(p)}</div>
-    <p class="scw-caption">${html(lastSceneEvent?.message || p.sceneProgress?.label || (scene ? '查看当前场景的物件摆放与镜头构图。' : '首版灰盒图和后续版本可在「场景版本」中查看。'))}</p></section>
+    <p class="scw-caption">${html(draft ? '本地布局草稿 · ' + draft.stages.map(st => st.label).join(' / ') : lastSceneEvent?.message || p.sceneProgress?.label || (scene ? '查看当前场景的物件摆放与镜头构图。' : '首版灰盒图和后续版本可在「场景版本」中查看。'))}</p></section>
     ${inspection(p)}${assetCards(p)}${actions(p, services)}${feedbackRows(p)}${transformForm(p, services)}</div>`;
 }
 
@@ -241,8 +249,10 @@ export function wireScene(p, services, refresh, restore, refreshServices) {
   const editable = !managed(p, services) && p.sceneControl?.state !== 'pausing' &&
     !(p.tasks || []).some(t => t.role === 'scene' && t.status === 'running');
   let view = null, selected = null, dead = false, pending = 0, invalid = false;
-  let perspective = restored.perspective || (witness ? 'camera' : 'free');
-  const state = () => ({ selected, perspective, changes: [...drafts.values()] });
+  const draft = previewDraft(p);
+  let activeStage = draft?.stages.find(st => st.id === restored.stageId) || draft?.stages[0];
+  let perspective = restored.perspective || (witness || draft ? 'camera' : 'free');
+  const state = () => ({ selected, perspective, stageId: activeStage?.id, changes: [...drafts.values()] });
   async function mutate(endpoint, body, method = 'POST', modal = false, message) {
     pending++;
     try {
@@ -250,7 +260,7 @@ export function wireScene(p, services, refresh, restore, refreshServices) {
       if (dead) return;
       if (endpoint === 'scene' && method === 'PATCH' && !modal) { drafts.clear(); invalid = false; }
       if (modal) closeDialog();
-      await refresh(updated, { selected, perspective });
+      await refresh(updated, { selected, perspective, stageId: activeStage?.id });
       if (message) notice(message);
     } finally { pending--; }
   }
@@ -273,8 +283,8 @@ export function wireScene(p, services, refresh, restore, refreshServices) {
   }
   function setPerspective(next) {
     perspective = next === 'camera' ? 'camera' : 'free';
-    root.querySelectorAll('[data-scw-view]').forEach(b => b.setAttribute('aria-pressed', String(Boolean(p.scene) && b.dataset.scwView === perspective)));
-    if (!p.scene) return;
+    root.querySelectorAll('[data-scw-view]').forEach(b => b.setAttribute('aria-pressed', String(Boolean(p.scene || draft) && b.dataset.scwView === perspective)));
+    if (!p.scene && !draft) return;
     const camera = perspective === 'camera', img = $('.scw-witness', root), host = $('#viewport', root), label = $('.scw-frame-label', root);
     if (img) img.hidden = !camera;
     host.classList.toggle('scw-behind', Boolean(camera && img));
@@ -282,7 +292,9 @@ export function wireScene(p, services, refresh, restore, refreshServices) {
     host.inert = camera;
     if (camera && !img) view?.resetCamera();
     label.hidden = !camera && !managed(p, services);
-    label.textContent = camera ? (img ? sourceLabel(witness) : '工作台玩家镜头') + ' · v' + p.scene.version : '工作台自由视角';
+    label.textContent = camera
+      ? (draft ? activeStage.label + ' · 草稿镜头' : (img ? sourceLabel(witness) : '工作台玩家镜头') + ' · v' + p.scene.version)
+      : '工作台自由视角';
   }
   if (p.scene) {
     view = sceneViewport($('#viewport', root), p.scene, select);
@@ -291,7 +303,23 @@ export function wireScene(p, services, refresh, restore, refreshServices) {
     }
     select(objects.some(o => o.id === restored.selected) ? restored.selected : objects[0]?.id);
   }
-  setPerspective(perspective);
+  function showStage(st) {
+    activeStage = st;
+    view?.destroy();
+    const host = $('#viewport', root);
+    view = sceneViewport(host, {
+      sceneDraft: true, camera: draft.camera,
+      objects: [{ id: st.id, name: st.label, x: 0, z: 0, modelUrl: st.url }],
+    }, () => {});
+    root.querySelectorAll('[data-scw-stage]').forEach(btn => btn.setAttribute('aria-pressed', String(btn.dataset.scwStage === st.id)));
+    setPerspective(perspective);
+  }
+  if (activeStage) {
+    showStage(activeStage);
+    root.querySelectorAll('[data-scw-stage]').forEach(btn => btn.onclick = () => {
+      if (btn.dataset.scwStage !== activeStage.id) showStage(draft.stages.find(st => st.id === btn.dataset.scwStage));
+    });
+  } else setPerspective(perspective);
   root.querySelectorAll('[data-scw-view]').forEach(b => b.onclick = () => setPerspective(b.dataset.scwView));
   if (form) {
     fields.object.onchange = () => select(fields.object.value);
@@ -330,12 +358,36 @@ export function wireScene(p, services, refresh, restore, refreshServices) {
       }
     });
   }
+  function importDraft() {
+    const previous = latestDraft(p), cam = previous?.camera || { position: [12, 12, 16], target: [0, 1, 0], fov: 40 };
+    const stages = previous?.stages || [{ id: 'opening', label: '开场布局' }, { id: 'expanded', label: '解锁后布局' }];
+    showDialog('导入本地布局草稿', `<form id="scw-import-draft" class="form-stack"><p>各阶段共用同一镜头，每个 GLB 文件最大 8 MB。</p>
+      ${stages.map(st => `<div class="scw-draft-input"><label class="field">阶段名称<input name="label-${html(st.id)}" value="${html(st.label)}" required maxlength="80"></label><label class="field">布局文件<input type="file" name="${html(st.id)}" accept=".glb,model/gltf-binary" required></label></div>`).join('')}
+      <details><summary>共享镜头</summary><div class="form-stack">${fieldVector('cameraPos', '镜头位置（X, Y, Z）', cam.position)}${fieldVector('cameraTarget', '镜头朝向点（X, Y, Z）', cam.target)}<label class="field">视场角（度）<input type="number" name="fov" min="1" max="175" step="any" value="${html(cam.fov)}" required></label></div></details>
+      ${formError}<button type="submit" class="scw-btn scw-primary">保存布局草稿</button></form>`);
+    wireForm($('#scw-import-draft'), async f => {
+      const vector = key => {
+        const values = f.elements[key].value.trim().split(/[,，\s]+/).map(Number);
+        if (values.length !== 3 || !values.every(Number.isFinite)) throw new Error('镜头位置和朝向各需要三个数值。');
+        return values;
+      };
+      const files = await Promise.all(stages.map(async st => {
+        const file = f.elements.namedItem(st.id).files[0];
+        if (!file || file.size > 8 * 1024 * 1024) throw new Error('请选择 8 MB 以内的 GLB。');
+        return { id: st.id, label: f.elements.namedItem('label-' + st.id).value.trim(), file: await readFile(file) };
+      }));
+      await mutate('scene-drafts', { baseVersion: previous?.version || 0, stages: files,
+        camera: { position: vector('cameraPos'), target: vector('cameraTarget'), fov: f.elements.fov.valueAsNumber } }, 'POST', true, '已保存布局草稿');
+    });
+  }
   function versions() {
     const first = p.grayboxWitness;
-    showDialog('场景版本', `<div class="scw-history"><section><h3>当前版本 ${p.scene ? 'v' + html(p.scene.version) : '· 尚未生成'}</h3>
-      ${witness ? fileImage(witness) : '<p>当前版本的预览可在工作台查看，尚无已保存的镜头截图。</p>'}
+    const versions = [...(p.sceneDrafts || [])].reverse().map(v =>
+      `<article class="scw-receipt"><strong>草稿 v${html(v.version)}</strong><small>${html(at(v.createdAt))}</small>${v.stages.map(st => link(st.url, st.label + ' GLB')).join(' ')}</article>`);
+    showDialog('场景版本', `<div class="scw-history">${versions.length ? '<section><h3>本地布局草稿</h3>' + versions.join('') + '</section>' : ''}<section><h3>${versions.length ? '引擎场景' : '当前版本'} ${p.scene ? 'v' + html(p.scene.version) : '· 尚未生成'}</h3>
+      ${witness ? fileImage(witness) : p.scene ? '<p>当前版本的预览可在工作台查看，尚无已保存的镜头截图。</p>' : ''}
       ${finished(p) ? `<a class="scw-btn" href="${apiRoot(p)}/export" download>${p.status === 'complete' ? '下载已验收场景' : '下载待验收场景'}</a>` : ''}</section>
-      <section><h3>首版灰盒</h3>${first ? fileImage(first) : '<p>等待首版灰盒保存。</p>'}</section><section data-scw-approvals><h3>验收归档</h3><p>正在读取…</p></section></div>`);
+      ${first || !versions.length ? '<section><h3>首版灰盒</h3>' + (first ? fileImage(first) : '<p>等待首版灰盒保存。</p>') + '</section>' : ''}<section data-scw-approvals><h3>验收归档</h3><p>正在读取…</p></section></div>`);
     const area = $('[data-scw-approvals]');
     api(apiRoot(p) + '/approvals').then(data => {
       if (dead || !area.isConnected) return;
@@ -347,7 +399,7 @@ export function wireScene(p, services, refresh, restore, refreshServices) {
     const selectedObj = objects.find(o => o.id === selected);
     const detail = { projectId: p.id, version: p.scene?.version ?? null, scopeLabel: selectedObj?.name || '首版布局',
       ...(p.scene && { editableIds: selected ? [selected] : [], lockedIds: objects.filter(o => o.id !== selected).map(o => o.id), allowCamera: false, allowLight: false }) };
-    if (!btn.dispatchEvent(new CustomEvent('studio:scene-feedback', { bubbles: true, cancelable: true, detail }))) return;
+    if (!draft && !btn.dispatchEvent(new CustomEvent('studio:scene-feedback', { bubbles: true, cancelable: true, detail }))) return;
     showDialog('反馈给地编', `<form id="scw-feedback" class="form-stack"><p>${p.scene ? '针对场景 v' + html(p.scene.version) + ' 提出意见。未勾选的物件会锁定。' : '意见将随首版布局一起提交。'}</p>
       ${p.scene ? scopeFields(objects, selected) : ''}<label class="field">美术反馈<textarea name="feedback" required maxlength="3000" rows="3" placeholder="描述希望调整的位置、方向或构图"></textarea></label>
       ${formError}<button class="scw-btn scw-primary" type="submit">提交地编反馈</button></form>`);
@@ -409,6 +461,7 @@ export function wireScene(p, services, refresh, restore, refreshServices) {
     const action = btn.dataset.scwAct;
     if (action === 'floor-edit') return editFloorDialog(p,wireForm,body=>mutate('scene-floors',body,'PATCH',true,'楼层已保存，正在复查'));
     if (action === 'versions') return versions();
+    if (action === 'import-draft') return importDraft();
     if (action === 'engine') return engineInfo();
     if (action === 'feedback') return feedback(btn);
     if (action === 'approve') return approve();

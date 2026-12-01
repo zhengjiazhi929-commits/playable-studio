@@ -1,4 +1,6 @@
 import { api, html, id, notice } from '../ui.js';
+import { isSceneAsset } from '../../../shared/scene-kind.js';
+import { sceneBreakdownPanel, editSceneBreakdown } from './scene-breakdown.js';
 
 // Original line icons from the project's supplied workbench prototype.
 const paths = {
@@ -21,7 +23,7 @@ export function workbenchIcon(name) {
 
 const sections = {
   rules: { title: '玩法规则', key: 'rules', description: '核对玩家的操作顺序和每一步的反馈。', heading: '玩家操作与预期结果', item: '玩法规则' },
-  assets: { title: '资产清单', key: 'assets', description: '核对需要哪些模型、数量和必须具备的部件。', heading: '需要的场景模型', item: '模型' },
+  assets: { title: '资产清单', key: 'assets', description: '把场景需要的角色、设备和道具列成独立资产，核对数量及模型结构要求。', heading: '需要的场景模型', item: '模型' },
   layout: { title: '场景要求', key: 'sceneNotes', description: '核对物件怎么摆放，以及玩家从镜头里能看到什么。', heading: '摆放与镜头要求', item: '场景要求' },
   acceptance: { title: '验收标准', key: 'acceptance', description: '核对模型、场景和玩法需要达到的交付条件。', heading: '交付核对清单', item: '验收条件' },
 };
@@ -34,7 +36,7 @@ const projectPath = p => '/api/projects/' + id(p.id);
 const cnParts = { body: '主体', door: '门板', drawer: '抽屉', lid: '盖子', wheel: '车轮' };
 const partName = (part, a) => part === 'door' && a.kind === 'oven' ? '炉门' : cnParts[part] || part;
 const partKeys = new Map([...Object.entries(cnParts).map(([key, name]) => [name, key]), ['炉门', 'door']]);
-const kindNames = { prop: '其他道具', counter: '柜台 / 工作台', oven: '烤箱', shelf: '货架 / 展示架', coffee: '咖啡机', apple: '苹果', table: '餐桌', fridge: '冰箱', chair: '椅子', plant: '盆栽' };
+const kindNames = { environment: '场景环境', prop: '其他道具', counter: '柜台 / 工作台', oven: '烤箱', shelf: '货架 / 展示架', coffee: '咖啡机', apple: '苹果', table: '餐桌', fridge: '冰箱', chair: '椅子', plant: '盆栽' };
 const versionMark = spec => '<span class="specw-version">v' + html(spec.revision || 1) + '</span>';
 const sectionHead = (text, meta = '') => '<div class="specw-section-head"><h2>' + html(text) + '</h2><span>' + html(meta) + '</span></div>';
 const empty = text => '<p class="specw-empty">' + html(text) + '</p>';
@@ -121,7 +123,7 @@ function assetDetail(p) {
       (a.match?.status === 'reuse' ? '<small>' + html(a.match.name || a.name) + ' · v' + html(a.match.version) + '</small>' : '') +
       '</td></tr>').join('') + '</tbody></table></div>';
   const reviews = rows.filter(a => a.match?.status === 'review');
-  const choices = reviews.map(a => '<div class="specw-choice"><h3>' + html(a.name) + '</h3><p>' + html(a.match.reason || '请核对候选模型的用途、外观和分件。') + '</p>' +
+  const choices = reviews.map(a => '<div class="specw-choice"><h3>' + html(a.name) + '</h3><p>' + html(a.match.reason || '请核对候选模型的用途、外观和需要独立控制的部件。') + '</p>' +
     (a.match.candidates || []).map(c => '<div class="specw-candidate"><div><strong>' + html(c.name) + ' · v' + html(c.version) + '</strong><small>' + html([c.description, ...(c.unknown || [])].filter(Boolean).join(' · ')) + '</small></div>' +
       '<button type="button" class="specw-button" data-spec-match="' + html(a.id) + '" data-candidate="' + html(c.id) + '" data-version="' + html(c.version) + '">复用此版</button></div>').join('') +
     '<button type="button" class="specw-text-button" data-spec-new="' + html(a.id) + '">这款重新制作</button></div>').join('');
@@ -130,12 +132,15 @@ function assetDetail(p) {
 
 function detail(p, tab) {
   const meta = sections[tab], spec = p.spec;
+  const scenes = tab === 'layout' ? (spec.assets || []).filter(isSceneAsset) : [];
   return '<div class="specw-context"><a href="' + slug(p, 'overview') + '">' + workbenchIcon('back') + '项目规格</a><span>/</span>' + meta.title + '</div>' +
     '<div class="specw-title"><h1>' + meta.title + '</h1>' + versionMark(spec) + (p.status === 'draft' ?
       '<button class="specw-button specw-edit" data-spec-edit type="button">' + workbenchIcon('edit') + '编辑规格</button>' : '') + '</div>' +
     '<p class="specw-sub">' + meta.description + '</p><section class="specw-panel" data-spec-panel>' +
     (tab === 'assets' ? assetDetail(p) : (tab === 'layout' ? sceneContract(p) + layoutDiagram(p) : '') + sectionHead(meta.heading, vals(p, tab).length + ' 项') + notesTable(p, tab)) +
-    sourceEvidence(p, tab) + '</section><p data-spec-error class="specw-error" role="alert" hidden></p>';
+    sourceEvidence(p, tab) + '</section>' +
+    (scenes.length ? '<div class="model-workspace">' + scenes.map(scene => sceneBreakdownPanel(p, scene)).join('') + '</div>' : '') +
+    '<p data-spec-error class="specw-error" role="alert" hidden></p>';
 }
 
 export function specHTML(p, tab = 'overview') {
@@ -240,6 +245,12 @@ export function wireSpec(p, tab, refresh) {
   function click(event) {
     const button = event.target.closest('button');
     if (!button || saving) return;
+    if (button.matches('[data-edit-scene-breakdown]')) {
+      const assetKey = button.closest('[data-scene-breakdown]').dataset.sceneBreakdown;
+      const scene = p.spec.assets.find(a => a.id === assetKey && isSceneAsset(a));
+      if (scene) editSceneBreakdown(p, scene, refresh);
+      return;
+    }
     if (button.matches('[data-spec-reload]')) {
       // Fetch first so a network failure preserves the draft the user can still copy or retry.
       return api(projectPath(p)).then(current => {
@@ -288,10 +299,17 @@ export function wireSpec(p, tab, refresh) {
       version: editing.version, section: tab, values,
     });
   }
+  function change(event) {
+    if (!event.target.matches('[data-scene-version]')) return;
+    const section = event.target.closest('[data-scene-breakdown]');
+    const scene = p.spec.assets.find(a => a.id === section.dataset.sceneBreakdown && isSceneAsset(a));
+    if (scene) section.outerHTML = sceneBreakdownPanel(p, scene, event.target.value);
+  }
   if (editing) showEditor();
   root.addEventListener('click', click);
   root.addEventListener('submit', submit);
   root.addEventListener('input', snapshot);
+  root.addEventListener('change', change);
   return {
     dirty: () => Boolean(editing) || saving,
     destroy() {
@@ -300,6 +318,7 @@ export function wireSpec(p, tab, refresh) {
       root.removeEventListener('click', click);
       root.removeEventListener('submit', submit);
       root.removeEventListener('input', snapshot);
+      root.removeEventListener('change', change);
     },
   };
 }

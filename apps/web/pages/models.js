@@ -1,7 +1,9 @@
 import { $, api, at, closeDialog, errorBox, html, id, notice, readFile, showDialog, url } from '../ui.js';
-import { sceneViewport } from './scene-view.js';
 import { assetCardPanel, wireAssetCard } from './asset-card.js';
+import { sceneViewport } from './scene-view.js';
 import { icon } from '../icons.js';
+import { isCharacterAsset } from '../../../shared/character-kind.js';
+import { rigPanel, wireCharacterRig } from './character-rig.js';
 
 const stages = {
   brief: '美术描述',
@@ -10,6 +12,7 @@ const stages = {
   import: '引擎导入与材质',
   review: '美术验收',
 };
+export { stages as modelStages };
 const labels = {
   queued: '待执行',
   running: '生成中',
@@ -102,7 +105,7 @@ const img = (src, alt, cls = '', loading = 'eager') =>
   url(src)
     ? '<img class="' + cls + '" src="' + safe(src) + '" alt="' + html(alt) + '" loading="' + loading + '">'
     : '';
-const sourceTag = (f) => (f.source === 'manual' ? '人工修改' : '生成版本');
+const sourceTag = (f) => f.proposalAction === 'restore' ? '历史恢复' : f.source === 'manual' ? '人工修改' : '生成版本';
 
 function session(p) {
   if (!sessions.has(p.id))
@@ -120,7 +123,7 @@ function session(p) {
         s.assetId = '';
       }
       Object.assign(s, { fileId: '', compare: false, filter: 'all' });
-    } else {
+    } else if (segments.length === 3) {
       Object.assign(s, { stage: 'brief', assetId: '', fileId: '', compare: false, filter: 'all' });
     }
   }
@@ -133,6 +136,33 @@ function stageState(p, a, stage) {
   if (a.productionPaused) return 'paused';
   if (stage === 'review' && a.modelCandidate) return a.modelCandidate.status;
   return task(p, a, stage)?.status || 'queued';
+}
+function hasProductionGraph(p, a) {
+  // Adopting an edited brief or image reopens subsequent stages, placement and the final check.
+  return p.status !== 'draft' && a.match?.status === 'new' &&
+    Object.keys(stages).every(stage => task(p, a, stage)) &&
+    Boolean(task(p, a, 'place')) && p.tasks.some(t => t.key === 'check');
+}
+function hasVisualProposal(p, a, stage) {
+  if (stage === 'brief') return Boolean(current(p, a, 'brief'));
+  if (stage !== 'concept') return false;
+  return Boolean(current(p, a, 'concept') || task(p, a, 'concept')?.scope === 'visual-proposal-only');
+}
+function editableDraftConcept(p, a) {
+  const brief = current(p, a, 'brief'), image = current(p, a, 'concept');
+  return p.status === 'draft' && Boolean(brief?.id && brief.url && image?.id && image.url);
+}
+function stageTag(p, a, stage) {
+  if (hasVisualProposal(p, a, stage) && !hasProductionGraph(p, a)) {
+    const source = a.match?.status;
+    const sourceTag = source === 'new' || source === 'reuse' ? tag(source) : tag('match', '来源待核');
+    const status = task(p, a, stage)?.status || 'queued';
+    const file = current(p, a, stage);
+    const progress = file ? tag('done', stage === 'brief' ? '描述已完成' : '已有概念图') :
+      tag(status, status === 'queued' ? '已安排' : labels[status]);
+    return progress + ' ' + sourceTag;
+  }
+  return tag(stageState(p, a, stage));
 }
 function stepTabs(p, s, a) {
   return (
@@ -238,11 +268,13 @@ function gallery(p, rows, s) {
               '<div class="mw-gallery-caption"><div class="mw-line"><strong>' +
               html(a.name) +
               '</strong>' +
-              tag(stageState(p, a, 'concept')) +
+              stageTag(p, a, 'concept') +
               '</div><p>' +
               html(a.description || partSummary(a)) +
               '</p></div><footer>' +
-              openButton(a, 'concept', f ? '查看 / 改稿' : '查看任务') +
+              openButton(a, 'concept', f
+                ? (hasProductionGraph(p, a) || editableDraftConcept(p, a) ? '查看 / 改稿' : '查看概念图')
+                : '查看任务') +
               meta(all.length + ' 个版本') +
               '</footer></article>'
             );
@@ -254,7 +286,8 @@ function gallery(p, rows, s) {
   );
 }
 function batchTable(p, rows, s) {
-  const finished = rows.filter((a) => ['done', 'skipped'].includes(task(p, a, s.stage)?.status)).length;
+  const finished = rows.filter((a) => ['done', 'skipped'].includes(task(p, a, s.stage)?.status) ||
+    (s.stage === 'brief' && !hasProductionGraph(p, a) && current(p, a, 'brief'))).length;
   return card(
     s.stage === 'brief' ? '本批描述生成进度' : stages[s.stage] + '进度',
     '<div class="mw-progress"><progress max="' +
@@ -274,8 +307,9 @@ function batchTable(p, rows, s) {
             .map((a) => {
               const brief = s.stage === 'brief' && current(p, a, 'brief');
               const active = ['queued', 'running', 'waiting'].includes(task(p, a, s.stage)?.status);
+              const readOnlyBrief = s.stage === 'brief' && !hasProductionGraph(p, a);
               const pause =
-                a.productionPaused || active
+                !readOnlyBrief && (a.productionPaused || active)
                   ? '<button class="mw-text" data-mw-toggle-asset="' +
                     html(a.id) +
                     '">' +
@@ -292,10 +326,10 @@ function batchTable(p, rows, s) {
                 '>' +
                 html(a.description || partSummary(a) || '等待生成') +
                 '</span></td><td>' +
-                tag(stageState(p, a, s.stage)) +
+                stageTag(p, a, s.stage) +
                 '</td><td>' +
                 '<div class="mw-row-actions">' +
-                openButton(a, s.stage, '查看' + (s.stage === 'review' ? '验收' : ' / 修改')) +
+                openButton(a, s.stage, readOnlyBrief ? '查看描述' : '查看' + (s.stage === 'review' ? '验收' : ' / 修改')) +
                 pause +
                 '</div></td></tr>'
               );
@@ -307,8 +341,8 @@ function batchTable(p, rows, s) {
 }
 function overview(p, s) {
   const rows = assets(p),
-    production = rows.filter((a) => a.match?.status === 'new');
-  const others = rows.filter((a) => a.match?.status !== 'new');
+    production = rows.filter(a => a.match?.status === 'new' || hasVisualProposal(p, a, s.stage));
+  const others = rows.filter((a) => !production.includes(a));
   return (
     '<div class="mw-path">' +
     icon('folder') +
@@ -318,11 +352,16 @@ function overview(p, s) {
     {
       brief: '统一查看本批模型的制作要求与描述进度。',
       concept: '打开模型图片，查看生成依据、修改外观或比较历史版本。',
-      model: '查看建模进度、预览 GLB 或上传 Blender 手改模型。',
+      model: '用每项资产的整张概念图建模，预览 GLB 或上传 Blender 手改模型。',
       import: '查看模型文件的材质与节点校验，以及目标引擎的场景回执。',
       review: '核对候选模型外观，采用或提交返工意见。',
     }[s.stage] +
-    '</p></div></div>' +
+    '</p></div>' +
+    (s.stage === 'concept'
+      ? '<a class="mw-btn" href="#/p/' + id(p.id) + '/models/sprites">2D 游戏素材 · ' +
+          (p.gameSprites?.length || 0) + '</a>'
+      : '') +
+    '</div>' +
     stepTabs(p, s) +
     referenceStrip(p) +
     (!rows.length
@@ -401,6 +440,7 @@ function lookupPanel(p, a) {
 }
 function detailHeader(p, a, s) {
   const newWork = a.match?.status === 'new' && task(p, a, 'brief');
+  const canControl = ['brief', 'concept'].includes(s.stage) ? hasProductionGraph(p, a) : newWork;
   return (
     '<div class="mw-detail-top"><button data-mw-back type="button" class="mw-text">‹ 全部资产</button><label>切换资产 <select data-mw-asset aria-label="切换模型资产">' +
     assets(p)
@@ -419,11 +459,11 @@ function detailHeader(p, a, s) {
     '<div class="mw-heading"><div><div class="mw-line"><h1>' +
     html(a.name) +
     '</h1>' +
-    tag(stageState(p, a, s.stage)) +
+    stageTag(p, a, s.stage) +
     '</div><p>' +
     html(a.description || partSummary(a)) +
     '</p></div>' +
-    (newWork
+    (canControl
       ? action(a.productionPaused ? 'resume' : 'pause', a.productionPaused ? '原样继续' : '暂停此资产')
       : '') +
     '</div>' +
@@ -453,9 +493,9 @@ function briefPanel(p, a) {
       (f ? 'data-mw-brief="' + safe(f.url) + '"' : '') +
       '>' +
       html(f ? '读取描述…' : a.description || '等待生成美术描述。') +
-      '</p><h4>模型节点要求</h4>' +
+      '</p><h4>独立组件</h4>' +
       partTags(a) +
-      (f ? '<div class="mw-tools">' + action('edit-brief', '修改美术描述') + '</div>' : '') +
+      (f && hasProductionGraph(p, a) ? '<div class="mw-tools">' + action('edit-brief', '修改美术描述') + '</div>' : '') +
       '</div></div>',
   );
 }
@@ -474,20 +514,29 @@ function imagePanel(p, a, s) {
   const selected = list.find((f) => f.id === s.fileId) || active || list.at(-1);
   const other = active && active.id !== selected?.id ? active : list.findLast((f) => f.id !== selected?.id);
   const comparable = selected && other;
+  const draftEdit = editableDraftConcept(p, a);
+  const title = '2D 概念图';
+  const productionControls = hasProductionGraph(p, a);
+  const versionOf = file => file.version ?? list.indexOf(file) + 1;
+  const controls = comparable ? action('compare', s.compare ? '单图查看' : '并排对比') : meta(list.length + ' 个版本');
+  const proposalActions = selected?.id === active?.id
+    ? action('proposal-upload', '上传手改图') + action('proposal-feedback', '提出修改', true)
+    : action('proposal-restore', '恢复为新版本', true);
   function figure(file) {
+    const selectedLabel = file.reviewStatus === 'pending' && !productionControls ? ' · 待美术确认' : ' · 当前采用';
     return (
       '<figure class="mw-art"><span class="mw-version">v' +
-      (list.indexOf(file) + 1) +
-      (file.id === active?.id ? ' · 当前采用' : ' · 历史版本') +
+      versionOf(file) +
+      (file.id === active?.id ? selectedLabel : ' · 历史版本') +
       '</span>' +
-      img(file.url, a.name + ' · 2D 概念图') +
+      img(file.url, a.name + ' · ' + title) +
       '</figure>'
     );
   }
   const brief = current(p, a, 'brief');
   return card(
-    '2D 概念图',
-    comparable ? action('compare', s.compare ? '单图查看' : '并排对比') : meta(list.length + ' 个版本'),
+    title,
+    draftEdit ? '<div class="mw-tools">' + controls + proposalActions + '</div>' : controls,
     (selected
         ? '<div class="' +
           (s.compare && comparable ? 'mw-compare' : 'mw-canvas-split') +
@@ -506,7 +555,7 @@ function imagePanel(p, a, s) {
         ? '<div class="mw-history"><strong>版本记录</strong>' +
           list
             .map(
-              (f, i) =>
+              (f) =>
                 '<button type="button" data-mw-file="' +
                 html(f.id) +
                 '" aria-pressed="' +
@@ -514,7 +563,7 @@ function imagePanel(p, a, s) {
                 '">' +
                 img(f.url, '') +
                 '<span>v' +
-                (i + 1) +
+                versionOf(f) +
                 '<small>' +
                 html(sourceTag(f)) +
                 '</small></span></button>',
@@ -526,17 +575,26 @@ function imagePanel(p, a, s) {
         ? '<footer class="mw-footer">' +
           download(
             selected.url,
-            a.name + '-v' + (list.indexOf(selected) + 1),
+            a.name + '-v' + versionOf(selected),
             '下载原图',
           ) +
-          (active && selected.id === active.id
+          (!productionControls ? '' : active && selected.id === active.id
             ? action('edit-image', '上传手改图') + action('regenerate', '反馈并重新生成', true)
             : active
               ? action('restore-image', '采用此历史图', true)
               : '') +
           '</footer>'
-        : ''),
+        : '') + conceptFeedback(p, a),
   );
+}
+function conceptFeedback(p, a) {
+  const entries = (p.conceptProposalFeedback || []).filter(entry => entry.assetKey === a.id);
+  if (!entries.length) return '';
+  return '<section class="mw-pad"><h4>修改意见</h4><ol class="mw-log">' + entries.reverse().map(entry =>
+    '<li><div><strong>针对概念图 v' + html(entry.baseVersion) + '</strong>' +
+    meta(at(entry.createdAt)) + '</div><p class="mw-prose">' + html(entry.feedback) + '</p>' +
+    (entry.status === 'pending' ? tag('queued', '待处理') : '') + '</li>'
+  ).join('') + '</ol></section>';
 }
 function modelCanvas(src) {
   return '<div class="mw-model-canvas scene-preview" data-mw-canvas="' + safe(src) + '"></div>';
@@ -568,8 +626,11 @@ function modelPanel(p, a, s) {
     src = modelSource(p, a);
   const selected = list.find((f) => f.id === s.fileId) || list.findLast((f) => f.url === src);
   const fileUrl = selected?.url || src;
-  const sourceIds = selected?.inputArtifactIds || [];
-  const concept = files(p, a, 'concept').find(f => sourceIds.includes(f.id));
+  const inputs = (selected?.inputArtifactIds || [])
+    .map((key) => p.artifacts.find((f) => f.id === key))
+    .filter(Boolean);
+  const images = inputs.filter(f => f.kind === 'concept');
+  const concept = current(p, a, 'concept');
   const version = selected ? list.indexOf(selected) + 1 : a.modelCandidate?.version;
   return (
     card(
@@ -579,13 +640,22 @@ function modelPanel(p, a, s) {
         ? '<div class="mw-canvas-split">' +
           modelCanvas(fileUrl) +
           '<aside class="mw-side"><h4>建模输入</h4>' +
-          (concept
-            ? '<figure>' + img(concept.url, a.name + '完整概念图', 'mw-source-image') + '<figcaption>完整概念图</figcaption></figure>'
-            : '<p>此版本未记录完整概念图。</p>') +
-          '<h4>模型节点要求</h4>' +
+          (images.length
+            ? images
+                .map(
+                  (f) =>
+                    '<figure>' +
+                    img(f.url, a.name + '完整概念图', 'mw-source-image') +
+                    '<figcaption>完整概念图</figcaption></figure>',
+                )
+                .join('')
+            : '<p>此版本未记录来源图。</p>') +
+          '<h4>模型结构要求</h4>' +
           partTags(a) +
           '</aside></div>'
-        : empty(assetStatusNote(p, a, 'model') || '等待模型文件。')) +
+        : (concept ? '<div class="mw-pad"><h4>待建模的整张概念图</h4>' +
+            img(concept.url, a.name + '完整概念图', 'mw-source-image') + '</div>' : '') +
+          empty(assetStatusNote(p, a, 'model') || '等待模型文件。')) +
         (list.length > 1
           ? '<div class="mw-history"><strong>模型版本</strong>' +
             list
@@ -608,11 +678,11 @@ function modelPanel(p, a, s) {
           : ''),
     ) +
     (src && src === fileUrl ? assetCardPanel(src) : '') +
-    (fileUrl || canReplace(p, a)
+    (!isCharacterAsset(a) && (fileUrl || canReplace(p, a))
       ? card(
           '用 Blender 修改',
           meta('GLB'),
-          '<div class="mw-pad"><p>下载模型后可在 Blender 中调整网格、材质或转轴。上传时会核对模型结构和所需节点。</p><div class="mw-tools">' +
+          '<div class="mw-pad"><p>下载模型后可在 Blender 中调整网格、材质或转轴。上传时会核对规格要求的模型节点。</p><div class="mw-tools">' +
             download(fileUrl, a.name + (version ? '-v' + version : '') + '.glb', '下载 GLB') +
             (src || canReplace(p, a) ? action('upload-model', '上传并采用手改 GLB', true) : '') +
             '</div></div>',
@@ -670,7 +740,7 @@ function validationPanel(p, a) {
       src ? download(src, a.name + '-validation.json', '下载校验报告') : meta('等待校验'),
       src
         ? '<div class="mw-pad" data-mw-report="' + safe(src) + '">正在读取校验报告…</div>'
-        : empty(task(p, a, 'import')?.error || '模型通过 GLB 检查后显示节点、材质和可渲染网格记录。'),
+        : empty(task(p, a, 'import')?.error || '模型通过 GLB 检查后显示模型节点、材质和可渲染网格记录。'),
     ) +
     (glb && src
       ? card(
@@ -702,7 +772,7 @@ function validationBody(report, a) {
       .join('') +
     '</dl>' +
     ((e.parts || []).length
-      ? '<h4>独立节点</h4><div class="mw-scroll"><table class="mw-table"><thead><tr><th>规格要求</th><th>模型节点</th><th>节点索引</th></tr></thead><tbody>' +
+      ? '<h4>独立模型节点</h4><div class="mw-scroll"><table class="mw-table"><thead><tr><th>规格要求</th><th>模型节点</th><th>节点索引</th></tr></thead><tbody>' +
         e.parts
           .map(
             (row) =>
@@ -734,7 +804,7 @@ function reviewPanel(p, a) {
           modelCanvas(src) +
           '<aside class="mw-side"><h4>验收依据</h4>' +
           (c?.conceptUrl ? img(c.conceptUrl, '候选模型对应的概念图', 'mw-source-image') : '') +
-          '<p>对照原图检查颜色、材质表现及独立节点。</p>' +
+          '<p>对照原图检查颜色、材质表现及需要独立控制的部件。</p>' +
           partTags(a) +
           (c?.version ? '<p>候选版本 v' + html(c.version) + '</p>' : '') +
           '</aside></div>'
@@ -780,7 +850,13 @@ function content(p, s) {
   const a = assets(p).find((item) => item.id === s.assetId);
   if (!a) return overview(p, s);
   const heading = detailHeader(p, a, s);
-  if (a.match?.status !== 'new') return heading + lookupPanel(p, a) +
+  if (hasVisualProposal(p, a, s.stage) && !hasProductionGraph(p, a)) {
+    const proposal = s.stage === 'brief' ? briefPanel(p, a) : imagePanel(p, a, s);
+    return heading + proposal + '<a class="mw-text" href="#/p/' + id(p.id) +
+      '/assets">查看资产清单与检索结果</a>';
+  }
+  const character = s.stage === 'model' && isCharacterAsset(a);
+  if (a.match?.status !== 'new') return heading + (character ? rigPanel() : '') + lookupPanel(p, a) +
     (s.stage === 'model' && a.match?.status === 'reuse' && a.match.url ? assetCardPanel(a.output?.url || a.match.url) : '');
   const t = task(p, a, s.stage);
   const retry = t && t.op !== 'review' && ['failed', 'blocked'].includes(t.status) && !a.productionPaused;
@@ -794,6 +870,7 @@ function content(p, s) {
   }[s.stage];
   return (
     heading +
+    (character ? rigPanel() : '') +
     panel(p, a, s) +
     (message
       ? '<aside class="mw-status"><span>' +
@@ -949,7 +1026,8 @@ export function wireModels(initial, refresh, state = {}) {
     busy = false,
     ownsDialog = false,
     deferredRefresh = false;
-  let calibration = null, view = null,
+  const views = [];
+  let calibration = null, rig = null,
     drag = false,
     lastViewInput = 0;
   const base = '/api/projects/' + id(initial.id);
@@ -977,6 +1055,8 @@ export function wireModels(initial, refresh, state = {}) {
   function showFiles() {
     const panel = $('[data-size-card]', host);
     calibration = panel ? wireAssetCard(panel, live.id, selectedAsset().id) : null;
+    const character = $('[data-character-rig]', host);
+    if (character) rig = wireCharacterRig(character, live.id, selectedAsset(), refresh);
     host.querySelectorAll('[data-mw-brief]').forEach((node) => {
       cachedFile(node.dataset.mwBrief)
         .then((file) => {
@@ -1004,14 +1084,15 @@ export function wireModels(initial, refresh, state = {}) {
         .catch((err) => {
           if (materials.isConnected) materials.textContent = '读取材质槽失败：' + err.message;
         });
-    const canvas = $('[data-mw-canvas]', host);
-    if (canvas) {
+    for (const canvas of host.querySelectorAll('[data-mw-canvas]')) {
       const a = selectedAsset();
-      view = sceneViewport(
+      views.push(sceneViewport(
         canvas,
-        { modelPreview: true, objects: [{ id: a.id, name: a.name, modelUrl: canvas.dataset.mwCanvas, x: 0, z: 0, rotation: 0 }] },
-        (_instanceId, hit) => calibration?.pick(hit),
-      );
+        { modelPreview: true, objects: [{
+          id: a.id, name: a.name, modelUrl: canvas.dataset.mwCanvas, x: 0, z: 0, rotation: 0,
+        }] },
+        (instanceId, hit) => calibration?.pick(hit),
+      ));
       canvas.onpointerdown = () => {
         drag = true;
         lastViewInput = Date.now();
@@ -1026,8 +1107,9 @@ export function wireModels(initial, refresh, state = {}) {
     drag = false;
   }
   function render() {
-    view?.destroy();
-    view = null;
+    rig?.destroy();
+    rig = null;
+    for (const view of views.splice(0)) view.destroy();
     host.innerHTML = content(live, s);
     showFiles();
   }
@@ -1113,8 +1195,9 @@ export function wireModels(initial, refresh, state = {}) {
       });
   }
   function editImage(a, restore = false) {
-    const f = current(live, a, 'concept');
-    const previous = restore && files(live, a, 'concept').find(row => row.id === s.fileId);
+    const stage = 'concept';
+    const f = current(live, a, stage);
+    const previous = restore && files(live, a, stage).find(row => row.id === s.fileId);
     if (!f || (restore && !previous)) return;
     const title = restore ? '采用历史图' : '上传手改图';
     showForm(
@@ -1138,7 +1221,7 @@ export function wireModels(initial, refresh, state = {}) {
           image = await readFile(file);
         }
         const next = await takeOver(selectedAsset(), 'adopt', {
-          stage: 'concept',
+          stage,
           baseArtifactId: f.id,
           image,
         });
@@ -1146,6 +1229,55 @@ export function wireModels(initial, refresh, state = {}) {
         return next;
       },
       '已采用新图片',
+    );
+  }
+  function editDraftConcept(a, op) {
+    if (s.stage !== 'concept' || !editableDraftConcept(live, a)) return;
+    const assetKey = a.id, baseFile = current(live, a, 'concept');
+    const history = files(live, a, 'concept');
+    const selected = history.find(file => file.id === s.fileId) || baseFile;
+    const version = file => file.version ?? history.indexOf(file) + 1;
+    const restoring = op === 'restore', uploading = op === 'upload';
+    if (restoring && selected.id === baseFile.id) return;
+    if (!restoring && selected.id !== baseFile.id) return;
+    const title = restoring ? '恢复为新版本' : uploading ? '上传手改图' : '提出修改';
+    const submitLabel = op === 'feedback' ? '保存修改意见' : '保存为新版本';
+    const instructions = restoring
+      ? '将 v' + version(selected) + ' 的图片另存为最新版本，保留现有历史。'
+      : uploading ? '手改图将另存为新版本，保留当前原图。' : '意见将记录在这版概念图下，保存后等待处理。';
+    let lastSubmission;
+    showForm(
+      title,
+      '<p>' + html(a.name) + ' · 当前概念图 v' + html(version(baseFile)) + '。' + html(instructions) + '</p>' +
+        (uploading ? '<label>手改图片（PNG、JPEG 或 WebP，最大 10 MB）<input type="file" name="image" accept="image/png,image/jpeg,image/webp" required></label>' : '') +
+        (restoring ? img(selected.url, '即将恢复的历史图', 'mw-dialog-preview') : '') +
+        '<label>' + (op === 'feedback' ? '修改意见' : '本次修改说明（选填）') +
+        '<textarea name="feedback" rows="4" maxlength="3000"' + (op === 'feedback' ? ' required' : '') + '></textarea></label>',
+      submitLabel,
+      async form => {
+        const feedback = form.elements.feedback.value.trim();
+        if (op === 'feedback' && !feedback) throw new Error('请填写修改意见。');
+        const file = form.elements.image?.files[0];
+        if (uploading && (!file || file.size > 10 * 1024 * 1024))
+          throw new Error('请选择 10 MB 以内的手改图。');
+        if (!lastSubmission || lastSubmission.file !== file || lastSubmission.feedback !== feedback)
+          lastSubmission = { file, feedback, requestId: crypto.randomUUID() };
+        const input = { assetKey, action: op, baseArtifactId: baseFile.id, requestId: lastSubmission.requestId, feedback };
+        if (uploading) input.image = await readFile(file);
+        if (restoring) input.fromArtifactId = selected.id;
+        try {
+          const next = await post('concept-proposal', input);
+          if (!dead && s.assetId === assetKey) Object.assign(s, { fileId: '', compare: false });
+          return next;
+        } catch (err) {
+          if (err.status === 409 && form.isConnected) {
+            $('[type=submit]', form).hidden = true;
+            $('[data-mw-cancel]', form).textContent = '查看最新版本';
+          }
+          throw err;
+        }
+      },
+      op === 'feedback' ? '修改意见已保存，待处理。' : '已保存新的概念图版本。',
     );
   }
   function requestRevision(a, fixedStage) {
@@ -1195,7 +1327,7 @@ export function wireModels(initial, refresh, state = {}) {
       '上传并采用手改 GLB',
       '<p>' +
         html(a.name) +
-        ' · 节点要求：' +
+        ' · 需要的模型节点：' +
         html(partSummary(a)) +
         '。模型通过结构校验后，将作为美术采用版本交给地编。</p>' +
         '<label>模型来源<select name="source"><option value="file">上传本地 GLB</option><option value="catalog">选择已上传的目录版本</option></select></label>' +
@@ -1320,6 +1452,10 @@ export function wireModels(initial, refresh, state = {}) {
       case 'edit-image':
       case 'restore-image':
         return editImage(a, d.mwAction === 'restore-image');
+      case 'proposal-feedback':
+      case 'proposal-upload':
+      case 'proposal-restore':
+        return editDraftConcept(a, d.mwAction.slice('proposal-'.length));
       case 'regenerate':
         return requestRevision(a, s.stage);
       case 'revision':
@@ -1352,10 +1488,11 @@ export function wireModels(initial, refresh, state = {}) {
   return {
     snapshot,
     dirty: () =>
-      busy || calibration?.dirty() || (ownsDialog && dialog.open) || drag || (lastViewInput && Date.now() - lastViewInput < 1800),
+      busy || rig?.dirty() || calibration?.dirty() || (ownsDialog && dialog.open) || drag || (lastViewInput && Date.now() - lastViewInput < 1800),
     destroy() {
       dead = true;
-      view?.destroy();
+      rig?.destroy();
+      for (const view of views.splice(0)) view.destroy();
       host.removeEventListener('click', click);
       host.removeEventListener('change', change);
       window.removeEventListener('pointerup', releaseDrag);

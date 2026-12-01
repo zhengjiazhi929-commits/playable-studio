@@ -43,8 +43,8 @@ export function pill(state) {
   };
   return `<span class="pill ${tones[state] || ''}">${html(labels[state] || state)}</span>`;
 }
-export async function api(path, method = 'GET', body) {
-  const init = { method, cache: 'no-store' };
+export async function api(path, method = 'GET', body, signal) {
+  const init = { method, cache: 'no-store', signal };
   if (body !== undefined)
     Object.assign(init, { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   const response = await fetch(path, init);
@@ -52,6 +52,7 @@ export async function api(path, method = 'GET', body) {
   if (!response.ok) {
     const error = new Error(data.error || `请求失败（${response.status}）`);
     error.status = response.status;
+    error.code = data.code;
     throw error;
   }
   return data;

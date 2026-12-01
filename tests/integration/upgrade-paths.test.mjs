@@ -5,8 +5,37 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { Repository } from '../../storage/database.mjs';
 import { cliSettings, createStudio } from '../../apps/api/server.mjs';
-
 import { migrateWholeAssetTasks } from '../../workflows/model-production.mjs';
+
+test('旧项目只迁移场景的资产分解方案，保留来源图、版本和修改时间', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'scene-breakdown-upgrade-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const id = 'legacy-scene', updatedAt = '2026-11-01T00:00:00Z';
+  const original = new Repository(dir);
+  const record = { assetKey: 'shop', version: 1, conceptArtifactId: 'concept:shop',
+    conceptUrl: '/files/whole', url: '/files/map', parts: ['地板'], partImages: [{ name: '地板', url: '/files/floor' }] };
+  const fixture = { id, updatedAt, spec: { assets: [{ id: 'shop', kind: 'environment' }, { id: 'oven', kind: 'prop' }] },
+    artifacts: [{ kind: 'model', assetKey: 'oven' }],
+    segmentProposals: [record, { ...record, assetKey: 'oven' }], componentModels: [{ assetKey: 'oven' }],
+    events: [{ step: 'segment-proposal', assetKey: 'shop', version: 1 },
+      { step: 'segment-proposal', assetKey: 'oven' }, { step: 'component-model', assetKey: 'oven' }, { kind: 'run' }] };
+  try { original.create(fixture); } finally { original.close(); }
+  for (let pass = 0; pass < 2; pass++) {
+    const repo = new Repository(dir);
+    try {
+      const migrated = repo.get(id);
+      assert.deepEqual(migrated.sceneBreakdowns, [{ sceneKey: 'shop', version: 1, conceptArtifactId: 'concept:shop',
+        conceptUrl: '/files/whole', url: '/files/map', assetNames: ['地板'], assetImages: record.partImages }]);
+      assert.equal('componentModels' in migrated || 'segmentProposals' in migrated, false);
+      assert.deepEqual(migrated.events, [{ step: 'scene-breakdown', taskKey: 'scene-breakdown:shop',
+        sceneKey: 'shop', version: 1 }, { kind: 'run' }]);
+      assert.deepEqual(migrated.artifacts, fixture.artifacts);
+      assert.deepEqual(migrated.spec, fixture.spec);
+      assert.equal(migrated.updatedAt, updatedAt);
+      assert.equal(repo.list()[0].updatedAt, updatedAt);
+    } finally { repo.close(); }
+  }
+});
 
 test('旧生产任务改用整图依赖，保留完成的模型，只暂停已提交的分件模型', () => {
   const rows = [

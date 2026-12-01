@@ -23,7 +23,7 @@ export function checkCandidate(asset, card, project) {
   )
     unknown.push('返修后的细节尚无独立标注');
   const missing = asset.parts.filter((part) => !card.parts?.includes(part));
-  if (missing.length) conflicts.push('缺少分件 ' + missing.join('、'));
+  if (missing.length) conflicts.push('缺少模型节点 ' + missing.join('、'));
   if (
     asset.kind &&
     card.kind &&
@@ -109,7 +109,7 @@ export async function matchAsset(asset, project, search, env, judge = askModel) 
   const descriptive =
     Object.values(requirements).some((list) => list.length) ||
     Boolean(asset.description && asset.description !== asset.name);
-  if (literal && !descriptive) return reuse(literal.card, method, '名称、分件与项目要求相符。');
+  if (literal && !descriptive) return reuse(literal.card, method, '名称和模型节点与项目要求相符。');
 
   const options = candidates.map(({ card, assessment }) => ({
     id: card.id,
@@ -129,7 +129,7 @@ export async function matchAsset(asset, project, search, env, judge = askModel) 
     const verdict = await judge(
       env,
       'main',
-      '你是制作规划 Agent。逐条对照需求和候选卡片中的证据，检查外观、颜色、用途、分件及项目风格。输出 decision（reuse、review 或 new）、id 和 reason。硬性要求不符选 new；缺乏证据选 review。禁止从候选名称猜测未记录的特征。',
+      '你是制作规划 Agent。逐条对照需求和候选卡片中的证据，检查外观、颜色、用途、所需模型节点及项目风格。输出 decision（reuse、review 或 new）、id 和 reason。硬性要求不符选 new；缺乏证据选 review。禁止从候选名称猜测未记录的特征。',
       { request: asset, requirements, candidates: options, styleVersion: project.styleVersion },
     );
     reason = String(verdict.reason || reason).slice(0, 300);

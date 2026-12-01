@@ -1,3 +1,4 @@
+import { afterRigInspection, isCharacterAsset, requireRig } from '../review/character-rig.mjs';
 import { LABELS } from '../agents/planning/parse-spec.mjs';
 import { problem } from '../core/errors.mjs';
 import { log, now } from '../core/events.mjs';
@@ -65,10 +66,12 @@ export function reviewModel(repo, id, input, env, { onCommit } = {}) {
       let selected, manualValidationUrl;
       if (input.decision === 'adopt') {
         const { card, validation } = checkedManualModel(repo, row, input.assetId, input.assetVersion);
+        requireRig(p, row, card.url);
         selected = card;
         manualValidationUrl = repo.saveFile(Buffer.from(JSON.stringify(validation)), 'application/json');
         addArtifact(p, review, 'validation', manualValidationUrl, '手调模型核对记录');
       } else {
+        requireRig(p, row, candidate.url);
         const validation = JSON.parse(repo.file(candidate.validationUrl).bytes);
         const reviewedAt = now();
         const revisions = (row.modelReviewHistory || []).filter((r) => r.decision === 'revise');
@@ -119,13 +122,17 @@ export function reviewModel(repo, id, input, env, { onCommit } = {}) {
     recompute(p);
     onCommit?.(p);
   });
-  if (input.decision !== 'revise') return commit();
+  if (input.decision !== 'revise') {
+    if (!isCharacterAsset(initial)) return commit();
+    const url = input.decision === 'adopt' ? checkedManualModel(repo, initial, input.assetId, input.assetVersion).card.url : initial.modelCandidate.url;
+    return afterRigInspection(repo, snapshot, initial, url, commit);
+  }
   const diagnosis = diagnoseRevision(repo, snapshot, initial, input, env);
   return diagnosis instanceof Promise ? diagnosis.then(commit) : commit(diagnosis);
 }
 
 export function replaceFailedAsset(repo, id, input) {
-  return repo.change(id, (p) => {
+  const commit = () => repo.change(id, (p) => {
     const row = p.spec.assets.find((a) => a.id === input.assetKey);
     const tasks = p.tasks.filter((t) => t.role === 'art' && t.assetKey === input.assetKey);
     if (
@@ -135,6 +142,7 @@ export function replaceFailedAsset(repo, id, input) {
     )
       throw problem(409, '仅可接手已经停止的模型制作任务。');
     const { card, validation } = checkedManualModel(repo, row, input.assetId, input.version);
+    requireRig(p, row, card.url);
     for (const t of tasks)
       if (!done(t)) {
         t.status = 'skipped';
@@ -157,4 +165,9 @@ export function replaceFailedAsset(repo, id, input) {
     log(p, 'manual', row.name + ' 已使用人工上传的模型，恢复下游场景任务。', checked.key);
     recompute(p);
   });
+  const p = repo.get(id);
+  const asset = p.spec.assets.find(a => a.id === input.assetKey);
+  if (!isCharacterAsset(asset)) return commit();
+  const { card } = checkedManualModel(repo, asset, input.assetId, input.version);
+  return afterRigInspection(repo, p, asset, card.url, commit);
 }

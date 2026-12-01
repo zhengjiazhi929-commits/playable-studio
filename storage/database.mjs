@@ -5,6 +5,7 @@ import { problem } from '../core/errors.mjs';
 import { now } from '../core/events.mjs';
 import { readFile, saveFile } from './files.mjs';
 import { ModelGeometryStore } from './model-geometry.mjs';
+import { isSceneAsset } from '../shared/scene-kind.js';
 
 export { problem } from '../core/errors.mjs';
 export { now, newId, log } from '../core/events.mjs';
@@ -25,10 +26,46 @@ export class Repository {
       CREATE TABLE IF NOT EXISTS model_measurements(model_url TEXT PRIMARY KEY, geometry_url TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS embeddings(content_key TEXT PRIMARY KEY, vector TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS model_settings(id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, state TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS provider_catalogs(provider TEXT PRIMARY KEY, credential_tag TEXT NOT NULL,
+        fetched_at TEXT NOT NULL, catalog TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS scene_approvals(project TEXT NOT NULL, version INTEGER NOT NULL,
         receipt TEXT NOT NULL, PRIMARY KEY(project,version));
     `);
     this.geometry = new ModelGeometryStore(this);
+    this.migrateSceneBreakdowns();
+  }
+  migrateSceneBreakdowns() {
+    this.transaction(() => {
+      const rows = this.db.prepare(`SELECT id, state FROM projects
+        WHERE json_type(state, '$.segmentProposals') IS NOT NULL
+           OR json_type(state, '$.componentModels') IS NOT NULL`).all();
+      const update = this.db.prepare('UPDATE projects SET state = ? WHERE id = ?');
+      for (const row of rows) {
+        const project = JSON.parse(row.state);
+        const scenes = new Set((project.spec?.assets || []).filter(isSceneAsset).map(asset => asset.id));
+        const breakdowns = project.sceneBreakdowns ?? [];
+        for (const old of project.segmentProposals || []) {
+          if (!scenes.has(old.assetKey) || breakdowns.some(item => item.sceneKey === old.assetKey && item.version === old.version)) continue;
+          const { assetKey, parts, partImages, ...rest } = old;
+          breakdowns.push({ ...rest, sceneKey: assetKey, assetNames: parts ?? [], assetImages: partImages ?? [] });
+        }
+        if (breakdowns.length) project.sceneBreakdowns = breakdowns;
+        if (project.events) {
+          project.events = project.events.filter(event => event.step !== 'component-model' &&
+            (event.step !== 'segment-proposal' || scenes.has(event.assetKey)));
+          for (const event of project.events) {
+            if (event.step !== 'segment-proposal') continue;
+            event.step = 'scene-breakdown';
+            event.sceneKey = event.assetKey;
+            event.taskKey = 'scene-breakdown:' + event.sceneKey;
+            delete event.assetKey;
+          }
+        }
+        delete project.segmentProposals;
+        delete project.componentModels;
+        update.run(this.geometry.stringify(project), row.id);
+      }
+    });
   }
   create(project) {
     this.db
@@ -109,6 +146,18 @@ export class Repository {
   }
   putModelSettings(revision, state) {
     this.db.prepare('INSERT OR REPLACE INTO model_settings VALUES(1,?,?)').run(revision, JSON.stringify(state));
+  }
+  providerCatalog(id, tag) {
+    const row = this.db.prepare('SELECT catalog, fetched_at FROM provider_catalogs WHERE provider=? AND credential_tag=?')
+      .get(id, tag);
+    return row ? { ...JSON.parse(row.catalog), fetchedAt: row.fetched_at } : null;
+  }
+  putProviderCatalog(id, tag, catalog) {
+    this.db.prepare('INSERT OR REPLACE INTO provider_catalogs(provider,credential_tag,fetched_at,catalog) VALUES(?,?,?,?)')
+      .run(id, tag, now(), JSON.stringify(catalog));
+  }
+  deleteProviderCatalog(id) {
+    this.db.prepare('DELETE FROM provider_catalogs WHERE provider=?').run(id);
   }
   pendingMediaProviders() {
     const pins = this.db.prepare(`

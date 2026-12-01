@@ -1,3 +1,4 @@
+import { afterRigInspection, isCharacterAsset, requireRig } from '../review/character-rig.mjs';
 import { problem } from '../core/errors.mjs';
 import { log } from '../core/events.mjs';
 import { addArtifact, artifactsFor, done, finishTask, getTask, labels, lastFile, recompute, task } from '../core/task-state.mjs';
@@ -98,6 +99,7 @@ function adopt(repo, project, asset, input) {
     file = repo.saveFile(Buffer.from(JSON.stringify({ ...brief, description })), 'application/json');
   } else if (input.stage === 'model') {
     ({ card, validation } = checkedManualModel(repo, asset, input.assetId, input.assetVersion));
+    requireRig(project, asset, card.url);
     file = card.url;
   } else {
     const image = imageUpload(input.image);
@@ -157,6 +159,14 @@ export function takeOverModel(repo, id, input, env, { candidateVersion, onCommit
     recompute(project);
     onCommit?.(project);
   });
+  if (input.action === 'adopt' && input.stage === 'model') {
+    const p = repo.get(id);
+    const asset = checkedAsset(p, input, candidateVersion);
+    if (isCharacterAsset(asset)) {
+      const { card } = checkedManualModel(repo, asset, input.assetId, input.assetVersion);
+      return afterRigInspection(repo, p, asset, card.url, commit);
+    }
+  }
   if (input.action !== 'revise') return commit();
   const snapshot = repo.get(id);
   const asset = checkedAsset(snapshot, input, candidateVersion);

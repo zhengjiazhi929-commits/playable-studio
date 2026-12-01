@@ -1,3 +1,5 @@
+import { inspectCharacterRig } from '../capabilities/tools/model-production/character-rig.mjs';
+import { isCharacterAsset, requireRig, saveRigReport } from '../review/character-rig.mjs';
 import { inspectBatch, closeRepairTicket, protectArtistEdits } from './scene-inspection.mjs';
 import { assetCardFor } from './asset-cards.mjs';
 import { placeObject, checkScene, proposeSpatialRepair, modelMount } from '../capabilities/tools/scene/spatial.mjs';
@@ -128,6 +130,15 @@ export class SceneProduction {
       case 'place': {
         const resolved = a.output || a.match;
         if (!resolved.url) throw problem(422, '没有可用的模型版本。');
+        if (isCharacterAsset(a)) {
+          let inspected = p;
+          if (!p.characterRigs?.find(row => row.assetKey === a.id)?.reports[resolved.url]) {
+            const report = await inspectCharacterRig(repo.file(resolved.url).bytes);
+            inspected = change(s => saveRigReport(s, a, resolved.url, report));
+            if (!inspected) return;
+          }
+          requireRig(inspected, a, resolved.url);
+        }
         const appearance = { modelUrl: resolved.url, assetVersion: resolved.id + '@' + resolved.version };
         const slots = p.scene.objects.filter(o => o.assetKey === a.id);
         const card = await assetCardFor(repo,p,a,resolved);

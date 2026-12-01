@@ -4,7 +4,8 @@ import { creation, wireCreation, libraryShell, wireLibrary } from './pages/forms
 import { projectHTML, wireProject } from './pages/project.js';
 import { specHTML, wireSpec, pendingSpecTab } from './pages/spec-workbench.js';
 import { chatHTML, chatModelState, wireChat } from './pages/conversation.js';
-import { modelHTML, wireModels } from './pages/models.js';
+import { modelHTML, modelStages, wireModels } from './pages/models.js';
+import { spritesHTML, wireSprites } from './pages/game-sprites.js';
 import { sceneHTML, wireScene } from './pages/scene-workbench.js';
 import { modelStageLabels, openModelSettings } from './pages/model-settings.js';
 
@@ -87,6 +88,7 @@ function navHTML(p, tab, page) {
   const link = (t, i, tail = '') => menuLink(base + t, i, sections[t], tab === t, tail);
   const stage = (role) => {
     const tasks = (p.tasks || []).filter((t) => t.role === role);
+    if (role === 'scene' && !p.scene && p.sceneDrafts?.length) return '布局草稿';
     if (p.status === 'draft' || !tasks.length) return '未开始';
     if (tasks.some((t) => ['failed', 'blocked'].includes(t.status))) return '待处理';
     if (tasks.every((t) => ['skipped', 'done'].includes(t.status))) return '已完成';
@@ -106,6 +108,7 @@ function navHTML(p, tab, page) {
     const steps = [
       ['brief', '美术描述', 'file'],
       ['concept', '2D 概念图', 'grid'],
+      ['sprites', '2D 游戏素材', 'grid'],
       ['model', '3D 模型', 'cube'],
       ['import', '引擎与材质', 'link'],
       ['review', '美术验收', 'checklist'],
@@ -221,6 +224,9 @@ function render(p, token, carry, force = false) {
     if (specSections.has(tab)) {
       main.innerHTML = specHTML(p, tab);
       contentUI = wireSpec(p, tab, refresh);
+    } else if (tab === 'models' && parts()[3] === 'sprites') {
+      main.innerHTML = spritesHTML(p);
+      contentUI = wireSprites(p, refresh);
     } else if (tab === 'models') {
       main.innerHTML = modelHTML(p, state);
       contentUI = wireModels(p, refresh, state);
@@ -268,7 +274,7 @@ async function route() {
   contentUI?.destroy?.();
   contentUI = null;
   viewKey = null;
-  const [page, key, target] = parts();
+  const [page, key, target, stage] = parts();
   project = null;
   if (page !== 'p' || key !== chatId) {
     chatUI?.destroy?.();
@@ -288,6 +294,8 @@ async function route() {
         routeTab === 'scene' ? refreshServices().catch((error) => notice(error.message, true)) : undefined,
       ]);
       if (sequence !== token) return;
+      if (target === 'models' && stage && stage !== 'sprites' && !Object.hasOwn(modelStages, stage))
+        history.replaceState(null, '', '#/p/' + id(key) + '/models');
       document.title = sections[routeTab] + ' · ' + p.title + ' · Playable Studio';
       render(p, token, null, true);
       schedule(token);

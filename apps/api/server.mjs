@@ -14,6 +14,7 @@ import { projectRoute } from './routes/projects.mjs';
 import { libraryRoute } from './routes/library.mjs';
 import { probeEditors } from '../../capabilities/mcp/client/engine-bridge.mjs';
 import { ModelSettings, modelStages } from '../../capabilities/models/settings.mjs';
+import { ModelCatalog } from '../../capabilities/models/model-catalog.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 // A pull renames tracked source files but leaves ignored databases and configuration in place.
@@ -49,6 +50,7 @@ export function createStudio({ directory, env = process.env, ...options } = {}) 
   const dataDirectory = directory || env.STUDIO_DATA_DIR || dirname(persistedFile(root, '.art-data/studio.sqlite'));
   const repo = new Repository(resolve(dataDirectory));
   const modelSettings = new ModelSettings(repo, env);
+  const modelCatalog = new ModelCatalog(modelSettings);
   const harness = new Harness(repo, env, { ...options, modelSettings });
   repo.archiveLegacyApprovals();
   harness.seed();
@@ -71,6 +73,11 @@ export function createStudio({ directory, env = process.env, ...options } = {}) 
       for (const provider of settings.providers) harness.capacity?.setLimit(provider.id, provider.concurrency);
       harness.kick();
       return json(res, settings);
+    }
+    const providerCatalog = path.match(/^\/api\/model-settings\/providers\/([A-Za-z0-9][\w-]{0,79})\/models$/);
+    if (providerCatalog) {
+      if (method !== 'GET') throw problem(405, '模型列表只支持读取。');
+      return json(res, await modelCatalog.list(providerCatalog[1]));
     }
     if (path === '/api/status' && method === 'GET')
       return json(res, {
@@ -100,7 +107,7 @@ export function createStudio({ directory, env = process.env, ...options } = {}) 
         'cache-control': 'private, max-age=31536000, immutable',
       });
     }
-    if (path === '/shared/scene-kind.js' || path === '/shared/scene-floor-issues.js') {
+    if (path === '/shared/character-kind.js' || path === '/shared/scene-kind.js' || path === '/shared/scene-floor-issues.js') {
       const bytes = method === 'HEAD' ? null : await readFile(resolve(root, path.slice(1)));
       return send(res, 200, bytes, mimeTypes['.js']);
     }

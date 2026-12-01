@@ -2,6 +2,7 @@ import { contractPrompt, localSceneContract, normalizeSceneContract } from './sc
 import { problem } from '../../core/errors.mjs';
 import { askModel } from '../../capabilities/models/gateway.mjs';
 import { assetRequirements } from '../../assets/asset-requirements.mjs';
+import { isCharacterAsset } from '../../shared/character-kind.js';
 const terms = [
   ['counter', '柜台', ['柜台', '工作台', '收银台', '操作台', '服务台', '料理台', 'counter']],
   ['oven', '烤箱', ['烤箱', '烤炉', '烘焙炉', '烘烤机', 'oven']],
@@ -141,7 +142,7 @@ export function validateSpec(raw) {
     const kind = /^[a-z][a-z0-9_-]{0,30}$/.test(a.kind) ? a.kind : 'prop';
     const parts = Array.isArray(a.parts) && a.parts.length ? a.parts : partDefaults(kind);
     if (parts.length > 24 || parts.some((p) => typeof p !== 'string' || p.length > 64 || !p.trim()))
-      throw problem(422, '分件要求无效。');
+      throw problem(422, '模型节点要求无效。');
     if (a.targetDimensions !== undefined && (!Array.isArray(a.targetDimensions) || a.targetDimensions.length !== 3 ||
         !a.targetDimensions.every(n => Number.isFinite(n) && n > 0 && n <= 1000)))
       throw problem(422, '模型参考尺寸需要三个正数，以米为单位。');
@@ -198,7 +199,7 @@ export async function parseSpec(brief, mode, env) {
     const result = await askModel(
       env,
       'main',
-      '你是制作规划 Agent，从需求单提取美术制作规格。生成 summary、rules、sceneNotes、acceptance、assumptions 以及 assets。每款模型一项，每项 id 为英文小写字母数字或横线，name 中文，kind（oven/counter/apple/coffee/prop 等）、instances 整数、parts 列需求明确指定的可动或交互节点，无此要求时用 body、description。每项 requirements 包含原文明示的 colors、excludedColors、uses、excludedUses、details（外观与材质），均为字符串数组。要求该模型新做或禁用复用时写 reusePolicy=new。输出 sceneItems，每项用 assetKey 引用资产，并给 layoutNotes（此物件的布局要求）和 acceptance（此物件的验收条件），实例 ID 由后端分配。只对明确许可的叠放对象输出 overlapPairs（二元素资产 ID 数组的列表）。整场环境用 environment。原文明示完整宽高深时写入 targetDimensions（宽、高、深，单位米）。区分原文和推断。' + contractPrompt,
+      '你是制作规划 Agent，从需求单提取美术制作规格。生成 summary、rules、sceneNotes、acceptance、assumptions 以及 assets。每款模型一项，每项 id 为英文小写字母数字或横线，name 中文，kind（environment/character/oven/counter/apple/coffee/prop 等）、instances 整数、parts、description。按场景列出可独立摆放或复用的资产。整场环境用 environment。角色和道具各自用整张概念图生成一个模型；parts 仅列需求明确要求单独控制的 3D 节点，原文明示完整宽高深时写入 targetDimensions=[宽,高,深]（米），无尺寸时省略。普通整件用 ["body"]。需要角色动作的人物模型用 character；招聘地贴、人物立牌等道具用 prop。每项 requirements 包含原文明示的 colors、excludedColors、uses、excludedUses、details（外观与材质），均为字符串数组。要求该模型新做或禁用复用时写 reusePolicy=new。输出 sceneItems，每项用 assetKey 引用资产，并给 layoutNotes（此物件的布局要求）和 acceptance（此物件的验收条件），实例 ID 由后端分配。只对明确许可的叠放对象输出 overlapPairs（二元素资产 ID 数组的列表）。区分原文和推断。' + contractPrompt,
       { brief },
     );
     const spec = validateSpec(result);
@@ -253,8 +254,10 @@ export async function parseSpec(brief, mode, env) {
   const explicit = brief.match(/(?:^|\n)\s*(?:资产|模型|道具)(?:清单)?[：:]([^\n。]+)/);
   for (const item of (explicit?.[1] || '').split(/[，,、；;]/)) {
     const name = item.trim();
-    if (name && !terms.some((t) => t[2].some((s) => name.includes(s))))
-      assets.push({ id: 'prop-' + assets.length, name, kind: 'prop', parts: ['body'], instances: 1 });
+    if (name && !terms.some((t) => t[2].some((s) => name.includes(s)))) {
+      const kind = isCharacterAsset({ name }) ? 'character' : 'prop';
+      assets.push({ id: 'prop-' + assets.length, name, kind, parts: ['body'], instances: 1 });
+    }
   }
   if (!assets.length)
     throw problem(

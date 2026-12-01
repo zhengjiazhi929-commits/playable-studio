@@ -389,9 +389,7 @@ export class Harness {
   }
 
   replaceFailedAsset(id, input) {
-    const project = replaceFailedAsset(this.repo, id, input);
-    this.kick();
-    return project;
+    return this.wakeAfterModelChange(replaceFailedAsset(this.repo, id, input));
   }
 
   usesEditor(project) {

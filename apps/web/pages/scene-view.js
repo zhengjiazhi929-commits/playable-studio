@@ -1,7 +1,10 @@
 import { url } from '../ui.js';
+import { characterMotion } from './character-motion.js';
 
-export function sceneViewport(host, layout, choose) {
+export function sceneViewport(host, layout, choose, playback = null) {
   const objects = layout.objects || [];
+  const isDraft = layout.sceneDraft === true;
+  if (isDraft) host.dataset.renderState = 'loading';
   let dead = false,
     graphics = null,
     selected = null;
@@ -42,15 +45,20 @@ export function sceneViewport(host, layout, choose) {
       import('three/addons/loaders/GLTFLoader.js'),
     ]);
     if (dead) return;
-    const canvas = document.createElement('canvas');
+    let canvas = document.createElement('canvas');
     const gl = canvas.getContext('webgl2', { antialias: true, alpha: false, preserveDrawingBuffer: true });
-    if (!gl) throw new Error('WebGL 不可用');
-    const renderer = new THREE.WebGLRenderer({
-      canvas,
-      context: gl,
-      antialias: true,
-      preserveDrawingBuffer: true,
-    });
+    let renderer;
+    if (gl) {
+      renderer = new THREE.WebGLRenderer({ canvas, context: gl, antialias: true, preserveDrawingBuffer: true });
+    } else if (isDraft) {
+      const { SVGRenderer } = await import('three/addons/renderers/SVGRenderer.js');
+      if (dead) return;
+      renderer = new SVGRenderer();
+      renderer.setPrecision(2);
+      canvas = renderer.domElement;
+    } else {
+      throw new Error('WebGL 不可用');
+    }
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(40, 1, 0.05, 500);
     const controls = new OrbitControls(camera, canvas);
@@ -66,15 +74,34 @@ export function sceneViewport(host, layout, choose) {
       // Directional lights illuminate along their node's local -Z axis.
       light.position.set(0, 0, 10).applyEuler(new THREE.Euler(...angles, 'YXZ'));
     } else light.position.set(5, 9, 6);
+    if (!gl && isDraft) {
+      // SVGRenderer supports ambient and directional lighting, not hemispheres.
+      scene.add(new THREE.AmbientLight(0xa6acaa));
+      light.intensity = Math.min(1.05, intensity);
+    }
     scene.add(hemi, light);
     scene.background = new THREE.Color(0xe7ecdf);
     const extent = Math.max(4, ...[...pos.values()].flatMap((o) => [Math.abs(o.x) + 2, Math.abs(o.z) + 2]));
     const grid = new THREE.GridHelper(extent * 3, Math.ceil(extent * 3), 0x9bac9f, 0xc8d4c5);
     grid.position.y = -0.012;
-    scene.add(grid);
+    if (!isDraft) scene.add(grid);
+    else { grid.geometry.dispose(); grid.material.dispose(); }
     const groups = new Map(),
       targets = [];
     const loader = new GLTFLoader();
+    let motion = null;
+    let lastFrame = 0;
+    let playing = false;
+    function playFrames(enabled) {
+      playing = enabled;
+      lastFrame = 0;
+      renderer.setAnimationLoop?.(enabled ? (now) => {
+        const dt = lastFrame ? Math.min((now - lastFrame) / 1000, 0.1) : 0;
+        lastFrame = now;
+        motion?.update(dt);
+        draw();
+      } : null);
+    }
     const selection = new THREE.BoxHelper(undefined, 0x457839);
     selection.visible = false;
     scene.add(selection);
@@ -84,7 +111,7 @@ export function sceneViewport(host, layout, choose) {
     function resize() {
       const w = host.clientWidth || 1,
         h = host.clientHeight || 1;
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      renderer.setPixelRatio?.(Math.min(window.devicePixelRatio || 1, 2));
       renderer.setSize(w, h, false);
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
@@ -176,12 +203,13 @@ export function sceneViewport(host, layout, choose) {
     graphics = {
       move,
       resetCamera,
+      setPlaying(enabled) { if (motion && playing !== enabled) playFrames(enabled); },
       select() {
         selectedBox();
         draw();
       },
       snapshot() {
-        if (!ready) return null;
+        if (!ready || !gl) return null;
         const previousPosition = camera.position.clone(),
           previousTarget = controls.target.clone(),
           previousFov = camera.fov;
@@ -201,11 +229,13 @@ export function sceneViewport(host, layout, choose) {
         }
       },
       dispose() {
+        playFrames(false);
+        motion?.dispose();
         observer.disconnect();
         controls.dispose();
         disposeObject(scene);
-        renderer.dispose();
-        renderer.forceContextLoss();
+        renderer.dispose?.();
+        renderer.forceContextLoss?.();
         canvas.remove();
       },
     };
@@ -216,7 +246,7 @@ export function sceneViewport(host, layout, choose) {
     camera.position.set(extent * 1.5, extent * 1.3, extent * 1.75);
     controls.maxPolarAngle = Math.PI * 0.475;
     controls.minDistance = 0.75;
-    controls.maxDistance = Math.max(40, extent * 6);
+    controls.maxDistance = Math.max(40, extent * 6, Array.isArray(design?.position) && Array.isArray(design.target) ? new THREE.Vector3(...design.position).distanceTo(new THREE.Vector3(...design.target)) * 3 : 0);
     controls.addEventListener('change', draw);
     controls.update();
     resetCamera();
@@ -249,6 +279,11 @@ export function sceneViewport(host, layout, choose) {
             disposeObject(model.scene);
             return;
           }
+          if (isDraft && !gl) {
+            const { simplifyDraftPreview } = await import('./draft-preview-geometry.js');
+            if (dead) { disposeObject(model.scene); return; }
+            simplifyDraftPreview(THREE, model.scene);
+          }
           group.remove(preview);
           disposeObject(preview);
           if (o.modelMount && !layout.modelPreview) {
@@ -258,20 +293,26 @@ export function sceneViewport(host, layout, choose) {
             group.add(mount);
             mount.add(model.scene);
           } else group.add(model.scene);
+          if (playback) motion = characterMotion(THREE, model, playback.clipIndex);
           selectedBox();
           draw();
-        } catch {
+        } catch (error) {
+          if (playback || isDraft) throw error;
           missing++;
         }
       }),
     );
     if (dead) return;
     ready = objects.length > 0 && !missing && !placeholders;
+    if (isDraft) {
+      host.dataset.renderState = ready ? 'ready' : 'error';
+      host.dataset.renderer = gl ? 'webgl' : 'svg';
+    }
     caption.textContent = missing
       ? `${missing} 个模型读取失败，当前用占位体显示`
       : placeholders
         ? `${placeholders} 个物件使用占位体 · 拖动旋转`
-        : '三维预览 · 拖动旋转 / 滚轮缩放';
+        : (gl ? '三维预览' : '轻量几何预览') + ' · 拖动旋转 / 滚轮缩放';
     if (ready && !resetCamera() && targets.some(group => group.visible)) {
       const bounds = new THREE.Box3();
       targets.filter(g => g.visible).forEach(g => bounds.expandByObject(g));
@@ -306,16 +347,25 @@ export function sceneViewport(host, layout, choose) {
     }
     selectedBox();
     draw();
+    if (playback && motion) {
+      caption.textContent = playback.clipIndex === null ? '关节测试姿势 · 拖动旋转' : '模型自带动作 · 拖动旋转';
+      playFrames(true);
+      playback.onReady();
+    }
   }
-  init().catch(() => {
+  init().catch((error) => {
     if (dead) return;
     graphics?.dispose();
     graphics = null;
     ready = false;
-    fallback.hidden = false;
-    caption.textContent = '平面布局 · 三维预览不可用，可下载场景复核';
+    if (isDraft) host.dataset.renderState = 'error';
+    fallback.hidden = Boolean(playback) || isDraft;
+    caption.textContent = playback ? '动作预览未能加载。' : '平面布局 · 三维预览不可用，可下载场景复核';
+    if (isDraft) caption.textContent = '布局预览加载失败，请从「场景版本」下载模型查看。';
+    if (playback) playback.onError(error.message);
   });
   return {
+    setPlaying(enabled) { graphics?.setPlaying(enabled); },
     select(key) {
       selected = key;
       mapLayout();
