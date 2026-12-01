@@ -132,6 +132,29 @@ for (const swapped of [false, true]) {
   });
 }
 
+test('工作台重新标定同一个 GLB 后，用旧版尺寸读回人工摆放，保留新尺寸待再次同步', async t => {
+  const desired = structuredClone(graybox);
+  const modelUrl = '/files/' + '9'.repeat(64);
+  const oldMount = {position:[-1,0,0],scale:[1,1,1]};
+  const currentMount = {position:[-2,0,0],scale:[2,2,2]};
+  Object.assign(desired.objects[0], {modelUrl,assetVersion:'oven@1',modelMount:currentMount});
+  desired.version = 4;
+  const scene = structuredClone(desired);
+  Object.assign(scene.objects[0], {modelMount:oldMount,x:8});
+  const previous = {id:'oven--1',modelUrl,assetVersion:'oven@1',modelMount:oldMount};
+  const {h} = await restart(t, {
+    mode:'local', engineManaged:false, scene:desired, tasks:[{...task('layout'),status:'done'}],
+    engineReceipt:{sceneVersion:3,engineVersion:'e1',scenePath:'assets/Room.scene'},
+    syncedBindings:{sceneVersion:3,engineVersion:'e1',objects:[previous]},
+  },scene);
+  const result = await h.controlScene('room',{action:'resume'});
+  assert.deepEqual(result.syncedBindings.objects,[previous]);
+  assert.deepEqual(result.scene.objects[0].modelMount,currentMount);
+  assert.equal(result.scene.objects[0].x,8);
+  assert.ok(result.scene.version > result.engineReceipt.sceneVersion);
+  assert.equal(result.witness,null);
+});
+
 for (const scenario of ['archive', 'catalog', 'reviewed-library', 'placeholder', 'wrong-library', 'wrong-hash', 'tampered-file', 'archive-mismatch']) {
   test('旧版同步凭据恢复手调现场：' + scenario, async t => {
     const oldBytes = Buffer.from('previous oven');

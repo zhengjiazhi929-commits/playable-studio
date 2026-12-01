@@ -1,10 +1,11 @@
+import { compactSceneFields } from '../../../storage/model-geometry.mjs';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { strToU8, zipSync } from 'fflate';
 import { buildNativeScene, stableUuid } from './native.mjs';
 import { composeScene, readModel } from './portable.mjs';
 
-const jsonBytes = value => strToU8(JSON.stringify(value, null, 2));
+const jsonBytes = value => strToU8(JSON.stringify(value, compactSceneFields, 2));
 const extensionPath = 'extensions/studio-model-binding/';
 const editor = {
   package_version: 2, name: 'studio-model-binding', version: '1.0.0', editor: '>=3.8.0 <3.9.0', main: './main.cjs',
@@ -49,7 +50,7 @@ export async function createScenePackage(scene, title, loadModel, engine) {
   }
   const sceneUuid = stableUuid(JSON.stringify(['studio-scene', title, scene.objects.map(item => item.id)]));
   const manifest = {
-    version: 1, title, sceneVersion: scene.version, sceneUuid,
+    version: 1, title, sceneVersion: scene.version, sceneUuid, ...(scene.initialPhase && {initialPhase: scene.initialPhase}),
     objects: scene.objects.map(item => {
       const { modelUrl, ...fields } = item;
       const model = models.get(modelUrl);

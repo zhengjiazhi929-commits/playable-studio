@@ -1,3 +1,4 @@
+import { modelMount } from '../../tools/scene/spatial-geometry.mjs';
 import { problem } from '../../../core/errors.mjs';
 import { eulerRotation } from '../../tools/scene/native.mjs';
 
@@ -77,6 +78,18 @@ export function snapshot(value, project) {
   return value;
 }
 
+export function sameModelMount(actual, expected) {
+  if (!actual || !expected) return !actual && !expected;
+  const close = (values, target) => values.every((value, i) => Math.abs(value - target[i]) < 0.0001);
+  return vector(actual.position, -10000, 10000) && vector(actual.scale, 0.000001, 10000) &&
+    close(actual.position, expected.position) && close(actual.scale, expected.scale);
+}
+
+export function verifyModelMount(actual, expected) {
+  const mount = modelMount(expected.assetCard) || expected.modelMount;
+  if (mount && !sameModelMount(actual.modelMount, mount)) throw problem(409, '引擎实际模型校准与项目不一致。');
+}
+
 export function verifyApplied(scene, expected) {
   const close = (a, b) => Math.abs(a - b) < 0.015;
   const equalVector = (a, b) => a.length === b.length && a.every((v, i) => close(v, b[i]));
@@ -101,6 +114,9 @@ export function verifyApplied(scene, expected) {
     const actual = scene.objects.find((o) => o.id === item.id),
       observed = pose(actual),
       wanted = pose(item);
+    verifyModelMount(actual, item);
+    if (item.initialVisible !== undefined && actual.initialVisible !== item.initialVisible)
+      throw problem(409, '引擎实际开局可见性与场景规则不一致。');
     if (
       actual.modelUrl !== item.modelUrl ||
       actual.assetVersion !== item.assetVersion ||

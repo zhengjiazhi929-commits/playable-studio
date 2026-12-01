@@ -81,6 +81,15 @@ function notesTable(p, tab) {
   }).join('') + '</tbody></table></div>';
 }
 
+function sceneContract(p) {
+  const r = p.spec.sceneRequirements;
+  if (!r) return '';
+  return [['必须满足', r.required], ['地编可决定', r.flexible]].map(([label, rows]) =>
+    rows?.length ? sectionHead(label) + '<ul>' + rows.map(row => '<li>' +
+      html((p.spec.spatial?.phases?.find(phase => phase.id === row.phase)?.name || row.phase || '') +
+        (row.phase ? ' · ' : '') + row.text) + '</li>').join('') + '</ul>' : '').join('');
+}
+
 function layoutDiagram(p) {
   const groups = [[], []];
   const clauses = vals(p, 'layout').join('。').split(/[。；;，,\n]/);
@@ -125,7 +134,7 @@ function detail(p, tab) {
     '<div class="specw-title"><h1>' + meta.title + '</h1>' + versionMark(spec) + (p.status === 'draft' ?
       '<button class="specw-button specw-edit" data-spec-edit type="button">' + workbenchIcon('edit') + '编辑规格</button>' : '') + '</div>' +
     '<p class="specw-sub">' + meta.description + '</p><section class="specw-panel" data-spec-panel>' +
-    (tab === 'assets' ? assetDetail(p) : (tab === 'layout' ? layoutDiagram(p) : '') + sectionHead(meta.heading, vals(p, tab).length + ' 项') + notesTable(p, tab)) +
+    (tab === 'assets' ? assetDetail(p) : (tab === 'layout' ? sceneContract(p) + layoutDiagram(p) : '') + sectionHead(meta.heading, vals(p, tab).length + ' 项') + notesTable(p, tab)) +
     sourceEvidence(p, tab) + '</section><p data-spec-error class="specw-error" role="alert" hidden></p>';
 }
 

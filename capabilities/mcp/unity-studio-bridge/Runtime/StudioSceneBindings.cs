@@ -14,6 +14,7 @@ namespace PlayableStudio
             public string id;
             public Transform transform;
             public Transform mount;
+            public Transform calibration;
             public GameObject visual;
             public Renderer[] renderers;
             public Mesh[] meshes;

@@ -1,3 +1,4 @@
+import { editFloorDialog, floorReview } from './scene-floors.js';
 import { $, api, at, checkConnections, closeDialog, editorConnection, errorBox, html, id, notice, readFile, showDialog, url } from '../ui.js';
 import { icon as studioIcon } from '../icons.js';
 import { sceneViewport } from './scene-view.js';
@@ -66,6 +67,22 @@ function progress(p) {
       ${error ? button('retry', '重试地编任务', false, 'data-task="' + html(error.key) + '"') : ''}`}
     </div></aside>`;
 }
+function inspection(p) {
+  const report = p.sceneInspection;
+  if (!report) return '';
+  const labels = new Map(objectsOf(p).map(o => [o.id, o.name]));
+  const phases = new Map((p.spec.spatial?.phases || []).map(row => [row.id,row.name || row.id]));
+  const entries = (title, rows) => rows?.length ? `<details open><summary>${html(title)} · ${rows.length}</summary><ul>${rows.map(item => {
+    const names = (item.objectIds || []).map(id => labels.get(id) || id);
+    const context = [phases.get(item.phase), ...names].filter(Boolean).join(' · ');
+    return `<li>${context ? '<strong>' + html(context) + '</strong> · ' : ''}${html(item.message || item.text)}</li>`;
+  }).join('')}</ul></details>` : '';
+  const pending = report.sceneVersion !== p.scene?.version;
+  const status = pending ? '当前版本待复查' : !report.ok ? '需要处理' : report.verified ? '程序检查通过' : '待美术核对';
+  return `<section class="scw-card scw-records"><div class="scw-section"><h2>场景检查</h2><small>${report.stage === 'graybox' ? '占位场景' : '正式场景'} v${html(report.sceneVersion)} · ${status}</small></div>
+    ${entries('需要修正',report.issues)}${entries('检查条件不足',report.warnings)}${entries('需人工核对的策划要求',report.reviewOnly)}
+    ${link(report.url,'查看本轮检查记录')}</section>`;
+}
 function assetCards(p) {
   const objects = objectsOf(p), assets = p.spec?.assets || [], real = objects.filter(o => o.modelUrl).length;
   return `<section class="scw-card scw-assets"><div class="scw-section"><h2>场景里的资产</h2><small>${objects.length ? real + ' 个正式模型 · ' + (objects.length - real) + ' 个占位' : assets.length + ' 款计划资产'}</small></div>
@@ -100,6 +117,7 @@ function actions(p, services) {
       button('feedback', icon(review ? 'message' : 'pin') + (review ? '反馈给地编' : '标记对象提意见')) +
       (review ? button('approve', '验收通过 v' + html(version), true, 'data-review aria-label="确认美术"') : '');
   }
+  if (floorReview(p) && !paused) controls += button('floor-edit','更正楼层与行走边界');
   return `<section class="scw-action-bar"><div><h2>${title}</h2><p>${html(help)}</p></div><div class="scw-controls">${controls}</div></section>`;
 }
 function transformForm(p, services) {
@@ -131,7 +149,7 @@ export function sceneHTML(p, services = {}) {
     <div class="scw-visual-row"><div class="scw-frame">${scene ? `<div id="viewport" class="scene-preview"></div>${witness ? `<img class="scw-witness" src="${html(url(witness.url))}" alt="${html(sourceLabel(witness))}，场景 v${html(scene.version)}" hidden>` : ''}
     <span class="scw-frame-label" hidden></span>` : `<div class="scw-empty">${icon('layers')}<strong>${p.status === 'draft' ? '尚未生成场景' : '等待首版场景'}</strong><span>${html(p.sceneProgress?.label || '生成后可在这里查看布局与镜头。')}</span></div>`}</div>${progress(p)}</div>
     <p class="scw-caption">${html(lastSceneEvent?.message || p.sceneProgress?.label || (scene ? '查看当前场景的物件摆放与镜头构图。' : '首版灰盒图和后续版本可在「场景版本」中查看。'))}</p></section>
-    ${assetCards(p)}${actions(p, services)}${feedbackRows(p)}${transformForm(p, services)}</div>`;
+    ${inspection(p)}${assetCards(p)}${actions(p, services)}${feedbackRows(p)}${transformForm(p, services)}</div>`;
 }
 
 function fileImage(witness) {
@@ -141,12 +159,18 @@ function fileImage(witness) {
 }
 function scopeFields(objects, selected) {
   return `<fieldset class="scw-options"><legend>允许地编调整的内容</legend>
-    ${objects.map(o => `<label><input name="editable" value="${html(o.id)}" type="checkbox" ${o.id === selected ? 'checked' : ''}>${html(o.name)} <small>${html(o.id)}</small></label>`).join('')}
+    ${objects.map(o => `<div class="scw-scope-object"><label><input name="editable" value="${html(o.id)}" type="checkbox" ${o.id === selected ? 'checked' : ''}>${html(o.name)} <small>${html(o.id)}</small></label><select data-op-for="${html(o.id)}" aria-label="${html(o.name)}允许的操作"><option value="">从本条反馈识别</option><option value="move">仅移动</option><option value="rotate">仅旋转</option><option value="move,rotate">移动和旋转</option></select></div>`).join('')}
     <label><input name="allowCamera" type="checkbox">玩家镜头</label><label><input name="allowLight" type="checkbox">场景灯光</label></fieldset>`;
 }
 function scopeFrom(form, objects) {
   const editableIds = [...form.querySelectorAll('[name=editable]:checked')].map(input => input.value);
-  return { editableIds, lockedIds: objects.filter(o => !editableIds.includes(o.id)).map(o => o.id),
+  const selections = [...form.querySelectorAll('[data-op-for]')].filter(el => editableIds.includes(el.dataset.opFor));
+  let operations;
+  if (selections.some(el => el.value)) {
+    if (!selections.every(el => el.value)) throw new Error('请为每个选中物件指定允许的操作，或全部选择从反馈识别。');
+    operations = Object.fromEntries(selections.map(el => [el.dataset.opFor, el.value.split(',')]));
+  }
+  return { editableIds, operations, lockedIds: objects.filter(o => !editableIds.includes(o.id)).map(o => o.id),
     allowCamera: form.elements.allowCamera.checked, allowLight: form.elements.allowLight.checked };
 }
 const formError = '<p class="error-line" data-error role="alert" hidden></p>';
@@ -194,8 +218,13 @@ function sceneManualDialog(p, row, save) {
     return parts;
   }
   if (canChange) wireForm(form, async () => {
-    const changes = [...drafts.values()];
-    if (changes.some(o => coords.some(key => !Number.isFinite(o[key])))) throw new Error('请补全已调整物件的坐标。');
+    const changed = [...drafts.values()];
+    const changes = changed.flatMap(o => {
+      const old = allowed.find(item => item.id === o.id);
+      const fields = coords.filter(k => o[k] !== (old[k] ?? 0));
+      return fields.length ? [{id:o.id,...Object.fromEntries(fields.map(k => [k,o[k]]))}] : [];
+    });
+    if (changed.some(o => coords.some(key => !Number.isFinite(o[key])))) throw new Error('请补全已调整物件的坐标。');
     const body = { feedbackId: row.id, version: p.scene.version, changes };
     if (row.allowCamera) body.camera = { position: vec('cameraPos'), target: vec('cameraTarget'), fov: fields.fov.valueAsNumber };
     if (row.allowLight) body.light = { euler: vec('lightEuler'), color: vec('lightColor'), illuminance: fields.illuminance.valueAsNumber };
@@ -378,6 +407,7 @@ export function wireScene(p, services, refresh, restore, refreshServices) {
   });
   root.querySelectorAll('[data-scw-act]').forEach(btn => btn.onclick = () => {
     const action = btn.dataset.scwAct;
+    if (action === 'floor-edit') return editFloorDialog(p,wireForm,body=>mutate('scene-floors',body,'PATCH',true,'楼层已保存，正在复查'));
     if (action === 'versions') return versions();
     if (action === 'engine') return engineInfo();
     if (action === 'feedback') return feedback(btn);

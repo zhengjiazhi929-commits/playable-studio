@@ -29,6 +29,8 @@ export function taskContext(p, t) {
       objects: p.scene?.objects.map((o) => ({ id: o.id, assetKey: o.assetKey, modelUrl: o.modelUrl })) || [],
       assetKey: t.assetKey,
       sceneNotes: p.spec.sceneNotes,
+      sceneRequirements: p.spec.sceneRequirements,
+      spatial: p.spec.spatial,
       sceneItems: sceneItemsFor(p.spec),
     };
   return { ...base, assets: p.spec.assets.map((a) => ({ id: a.id, name: a.name, parts: a.parts })) };

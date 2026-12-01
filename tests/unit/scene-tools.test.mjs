@@ -170,3 +170,38 @@ test('graybox layout reserves explicit coordinates before auto-placement and sep
     assert.ok(scene.objects.slice(i+1).every(b=>Math.abs(a.x-b.x)>=2.5 || Math.abs(a.z-b.z)>=2.5));
   }
 });
+
+test('Cocos 原生场景与 Unity 交付 GLB 均从默认场景隐藏后续阶段资产', async () => {
+  const scene = planScene(input);
+  scene.initialPhase = 'start';
+  Object.assign(scene.objects[1], {initialVisible:false, activePhases:['expanded']});
+  for (const engine of ['cocos','unity']) {
+    const zip = unzipSync(await exportScene({scene,title:'分层',engine}));
+    const manifest = JSON.parse(Buffer.from(zip['studio-export.json']));
+    const slot = manifest.objects[1];
+    assert.equal(manifest.initialPhase,'start');
+    assert.equal(slot.initialVisible,false);
+    if (engine === 'cocos') {
+      const native = JSON.parse(Buffer.from(zip['assets/scenes/Studio.scene']));
+      assert.equal(native.find(node => node._id === slot.slot)._active,false);
+    }
+    const file = await io.readBinary(zip['整场景.glb']);
+    const root = file.getRoot();
+    const hidden = root.listNodes().find(node => node.getExtras().slotId === slot.id);
+    assert.deepEqual(hidden.getExtras().activePhases,['expanded']);
+    assert.ok(!root.getDefaultScene().listChildren().includes(hidden));
+    assert.ok(root.listScenes().some(other => other !== root.getDefaultScene() && other.listChildren().includes(hidden)));
+  }
+});
+
+test('同一阶段冲突支撑、循环支撑和冲突可见性不能进入布局', async () => {
+  const {normalizeSceneContract} = await import('../../agents/planning/scene-requirements.mjs');
+  const assets = ['a','b','c'].map(id => ({id}));
+  const check = rules => normalizeSceneContract({spatial:{phases:[{id:'start'}],rules}},assets);
+  const on = (objectId,targetId) => ({type:'on',objectId,targetId});
+  assert.throws(() => check([on('a','b'),on('a--1','c')]), /冲突/);
+  assert.throws(() => check([on('a','b'),on('b--1','a--1')]), /循环/);
+  const hide = {type:'visibility',phase:'start',objectId:'a',visible:false};
+  assert.throws(() => check([hide,{...hide,objectId:'a--1',visible:true}]), /冲突/);
+  assert.doesNotThrow(() => check([on('a','b'),on('c','b')]));
+});

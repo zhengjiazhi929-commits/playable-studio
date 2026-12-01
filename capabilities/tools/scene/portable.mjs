@@ -1,3 +1,4 @@
+import { modelMount } from './spatial-geometry.mjs';
 import { Document, NodeIO } from '@gltf-transform/core';
 import { ALL_EXTENSIONS, KHRLightsPunctual } from '@gltf-transform/extensions';
 import { copyToDocument, createDefaultPropertyResolver, unpartition } from '@gltf-transform/functions';
@@ -110,8 +111,17 @@ export async function composeScene(scene, title, models) {
     const slot = doc.createNode(item.name).setTranslation([item.x, item.engineTransform?.y ?? 0, item.z]).setRotation(eulerRotation(item.engineTransform?.euler || [0, item.rotation, 0]))
       .setScale(item.engineTransform?.scale || [1, 1, 1])
       .setExtras({ slotId: item.id, assetKey: item.assetKey, assetVersion: item.assetVersion });
-    root.addChild(slot);
+    if (item.initialVisible !== false) root.addChild(slot);
+    else {
+      // glTF scenes do not expose a node-level active flag. Keep locked content in a separate scene.
+      let deferred = doc.getRoot().listScenes().find(value => value !== root && value.getName() === 'Deferred phase assets');
+      if (!deferred) deferred = doc.createScene('Deferred phase assets');
+      deferred.addChild(slot);
+    }
+    slot.setExtras({...slot.getExtras(), ...(item.activePhases && {activePhases:item.activePhases})});
     const visual = doc.createNode('Studio Visual');
+    const mount = modelMount(item.assetCard) || item.modelMount;
+    if (mount) visual.setTranslation(mount.position).setScale(mount.scale);
     slot.addChild(visual);
     if (item.modelUrl) {
       const model = models.get(item.modelUrl);

@@ -100,6 +100,10 @@ export function createStudio({ directory, env = process.env, ...options } = {}) 
         'cache-control': 'private, max-age=31536000, immutable',
       });
     }
+    if (path === '/shared/scene-kind.js' || path === '/shared/scene-floor-issues.js') {
+      const bytes = method === 'HEAD' ? null : await readFile(resolve(root, path.slice(1)));
+      return send(res, 200, bytes, mimeTypes['.js']);
+    }
     const vendor = path.startsWith('/vendor/three/');
     const base = resolve(root, vendor ? 'node_modules/three' : 'apps/web');
     const relative = vendor

@@ -59,7 +59,7 @@ test('正在连接、连接失败与实际摆放可分别读取；首版引擎�
     const body = JSON.parse(Buffer.concat(chunks));
     const send = value => res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(value));
     if (req.url === '/chat/completions') return send({ choices: [{ message: { tool_calls: [{
-      type: 'function', function: { name: 'art_edit_scene', arguments: '{"changes":[]}' },
+      type: 'function', function: { name: 'place_objects', arguments: '{"placements":[]}' },
     }] } }] });
     const reply = result => send({ jsonrpc: '2.0', id: body.id, result });
     if (body.method === 'initialize') {

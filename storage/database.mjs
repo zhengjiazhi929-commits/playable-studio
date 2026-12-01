@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { problem } from '../core/errors.mjs';
 import { now } from '../core/events.mjs';
 import { readFile, saveFile } from './files.mjs';
+import { ModelGeometryStore } from './model-geometry.mjs';
 
 export { problem } from '../core/errors.mjs';
 export { now, newId, log } from '../core/events.mjs';
@@ -21,22 +22,24 @@ export class Repository {
       CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, state TEXT NOT NULL, updated_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS files(hash TEXT PRIMARY KEY, mime TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS assets(id TEXT NOT NULL, version INTEGER NOT NULL, card TEXT NOT NULL, PRIMARY KEY(id,version));
+      CREATE TABLE IF NOT EXISTS model_measurements(model_url TEXT PRIMARY KEY, geometry_url TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS embeddings(content_key TEXT PRIMARY KEY, vector TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS model_settings(id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, state TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS scene_approvals(project TEXT NOT NULL, version INTEGER NOT NULL,
         receipt TEXT NOT NULL, PRIMARY KEY(project,version));
     `);
+    this.geometry = new ModelGeometryStore(this);
   }
   create(project) {
     this.db
       .prepare('INSERT INTO projects VALUES(?,?,?)')
-      .run(project.id, JSON.stringify(project), project.updatedAt);
+      .run(project.id, this.geometry.stringify(project), project.updatedAt);
     return project;
   }
   get(id) {
     const row = this.db.prepare('SELECT state FROM projects WHERE id=?').get(id);
     if (!row) throw problem(404, '找不到该项目。');
-    return JSON.parse(row.state);
+    return this.geometry.parse(row.state);
   }
   list() {
     return this.db
@@ -55,7 +58,7 @@ export class Repository {
       p.updatedAt = now();
       this.db
         .prepare('UPDATE projects SET state=?,updated_at=? WHERE id=?')
-        .run(JSON.stringify(p), p.updatedAt, id);
+        .run(this.geometry.stringify(p), p.updatedAt, id);
       return p;
     });
   }
@@ -69,6 +72,12 @@ export class Repository {
       this.db.exec('ROLLBACK');
       throw error;
     }
+  }
+  modelMeasurement(url) {
+    return this.db.prepare('SELECT geometry_url FROM model_measurements WHERE model_url=?').get(url)?.geometry_url;
+  }
+  putModelMeasurement(url, geometryUrl) {
+    this.db.prepare('INSERT OR IGNORE INTO model_measurements VALUES(?,?)').run(url, geometryUrl);
   }
   saveFile(bytes, mime) {
     return saveFile(this.db, this.blobs, bytes, mime);
@@ -148,7 +157,7 @@ export class Repository {
         this.putApproval({
           projectId: id,
           sceneVersion: version,
-          sceneUrl: this.saveFile(Buffer.from(JSON.stringify(p.scene)), 'application/json'),
+          sceneUrl: this.saveFile(Buffer.from(this.geometry.stringify(p.scene)), 'application/json'),
           witness: p.witness,
           approvedAt: p.events.findLast((e) => e.kind === 'review')?.time ?? null,
           legacy: true,

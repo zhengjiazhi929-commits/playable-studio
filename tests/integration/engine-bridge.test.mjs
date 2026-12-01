@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { probeEditors, syncToEngine } from '../../capabilities/mcp/client/engine-bridge.mjs';
+import {engineScene} from '../../capabilities/mcp/client/scene-projection.mjs';
 import { replaceAppearance } from '../../capabilities/tools/scene/tools.mjs';
 import { createStudio } from '../../apps/api/server.mjs';
 
@@ -159,7 +160,9 @@ test('only explicit engine-sync writes a scene and saves a matching receipt', as
   assert.equal(mock.calls[3].params.name,'art_apply_scene');
   assert.equal(args.expectedEngineVersion,null);
   assert.equal(args.projectId,p.id);
-  assert.deepEqual(args.scene,p.scene);
+  assert.deepEqual(args.scene,engineScene(p.scene));
+  assert.ok(args.scene.objects.every(o => !('assetCard' in o)));
+  for (const o of args.scene.objects.filter(o => o.modelMount)) assert.ok(args.models[o.modelUrl]);
   assert.ok(Object.values(args.models)[0].length>0);
   mock.reply = r => ({content:[{type:'text',text:JSON.stringify({...r,sceneVersion:r.sceneVersion-1})}]});
   assert.equal((await call(path+'/engine-sync','POST',{version:p.scene.version})).status,502);

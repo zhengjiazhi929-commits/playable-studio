@@ -1,4 +1,5 @@
 import { problem } from '../../core/errors.mjs';
+import { compactSceneFields } from '../../storage/model-geometry.mjs';
 
 export async function body(req, maxBytes = 48 * 1024 * 1024) {
   let size = 0;
@@ -25,4 +26,4 @@ export function send(res, status, bytes, type, extra = {}) {
   });
   res.end(bytes);
 }
-export const json = (res, v, code = 200) => send(res, code, JSON.stringify(v), 'application/json; charset=utf-8');
+export const json = (res, v, code = 200) => send(res, code, JSON.stringify(v, compactSceneFields), 'application/json; charset=utf-8');
