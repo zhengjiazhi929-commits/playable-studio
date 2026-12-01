@@ -35,7 +35,7 @@ npm start
 | 负责人 | 输入与职责 | 产物 |
 | --- | --- | --- |
 | 制作规划 Agent | 解析策划原文与验收条件，逐项检索目录，以资产卡核对配色、用途、分件和风格；明确不符或指定新做时交给 3D 制作，证据不足时请人决定 | 带稳定 ID 的规格、按实例列出的场景清单、复用版本与待做模型 |
-| 3D 美术 Agent | 只接待做模型。读取风格 Skill、项目参考图和要求，依次生成美术描述、概念图、必要的分件图和 GLB，并核查材质、几何及独立部件 | 带版本的模型、概念图、分件图、校验证据 |
+| 3D 美术 Agent | 只接待做模型。读取风格 Skill、项目参考图和要求，依次生成美术描述、每项资产的完整概念图和整件 GLB，并核查材质、几何及需求指定的可动节点 | 带版本的模型、完整概念图、校验证据 |
 | 地编 Agent | 需求解析后即可用占位模型搭建布局、镜头与灯光。正式模型获准后更新外观，按实例核对种类、数量、文件和版本。接入引擎后可按美术反馈局部调整 | 可编辑场景、镜头、灯光、场景检查报告与导出包 |
 | 玩法开发 Worker | 预留角色，首版关闭 | 后续接玩法实现与试玩验收 |
 
@@ -45,7 +45,7 @@ npm start
 
 - SQLite 存项目原文、结构化规格、任务状态、远端生成任务 ID、事件和验收记录。模型与图片按内容哈希保存，同一内容复用同一份文件。项目资产引用保留具体版本。
 - 目录检索结合名称、标签和向量相似度。macOS 优先使用系统中文句向量，首次运行需要可用的 Swift 编译器和系统语言资源。本地向量不可用时显示关键词模式。公司模式可配置独立 Embedding 模型。样例资产不会进入公司模式候选。
-- 任务上下文按角色组装。3D Worker 读取当前对象、分件、风格、参考图及上轮问题。地编读取实例和布局规格。项目原始资料、版本和历史决策都可以在工作台查回。
+- 任务上下文按角色组装。3D Worker 读取当前资产、所需模型节点、风格、参考图及上轮问题。地编读取实例和布局规格。项目原始资料、版本和历史决策都可以在工作台查回。
 - 服务启动时从 SQLite 恢复中断任务。外部媒体任务先记录稳定的幂等键，收到任务 ID 后通过轮询取结果。公司适配器必须支持同一幂等键返回同一任务。人工重试终态失败任务会消耗一次新的生成机会。
 - 默认服务只监听本机，数据保存在 `.art-data/`。可用 `STUDIO_DATA_DIR` 指定其他目录。备份时请先停止服务并复制整个目录，包含 SQLite 和文件内容。项目和凭证均不提交到仓库。
 - 升级已有工作区后，在仓库根目录运行 `npm start`。启动时分别查找数据库和 `.env`，依次使用根目录、原 `game-production/`、更早的 `art-studio/` 中已有的文件。
@@ -59,16 +59,16 @@ npm start
 | `STUDIO_MODEL_URL`、`STUDIO_MODEL_KEY`、`STUDIO_MODEL` | 兼容 `POST chat/completions` 且支持 JSON 输出。美术描述请求需要视觉输入，会附项目选择的真实图片。 |
 | `STUDIO_SCENE_MODEL` | 填写公司网关实际分配的地编模型 ID，例如公司开通的 GPT-6.2 Astra。实时地编要求网关支持带图输入和指定函数的工具调用。 |
 | `STUDIO_EMBEDDING_MODEL` | 通过同一根路径下的 `POST embeddings` 生成查询和资产卡片向量。 |
-| `STUDIO_ART_URL`、`STUDIO_ART_KEY` | 公司媒体适配器。支持概念图、组件拆分和图生 3D 三种任务，使用下述协议。 |
+| `STUDIO_ART_URL`、`STUDIO_ART_KEY` | 公司媒体适配器。支持概念图和整图生成 3D 两种任务，使用下述协议。 |
 | `STUDIO_ENGINE_MCP_URL`、`STUDIO_ENGINE_MCP_KEY` | 可选的编辑器 HTTP MCP 地址和令牌。公司模式配置桥后，制作任务会自动连接已运行的桥，先搭占位场景，正式模型就绪后绑定。 |
 
 公司模式新建项目时需选参考图、填写风格版本，可以贴公司规范。示例图仅作演示。上游厂商协议有差异，具体厂商接入需在公司侧适配。测试包含模拟网关；真实公司凭证和原生编辑器联调仍需在目标环境完成。
 
 ### 媒体任务协议
 
-`POST {STUDIO_ART_URL}/jobs` 带 `Authorization: Bearer …` 和 `Idempotency-Key`。请求体包含 `stage`（`concept`、`segment` 或 `model`）、`asset` 与 `inputs`。每条输入含 `role`、`mime` 和实际图片的 `base64`，分件另含 `part`。公司适配器负责把这三种任务调用到实际供应商。
+`POST {STUDIO_ART_URL}/jobs` 带 `Authorization: Bearer …` 和 `Idempotency-Key`。请求体包含 `stage`（`concept` 或 `model`）、`asset` 与 `inputs`。每条输入含 `role`、`mime` 和实际图片的 `base64`。图生 3D 使用该资产的一张完整概念图，公司适配器将任务交给对应的供应商。
 
-返回 `{id,status,files?,error?}`，状态为 `waiting`、`done` 或 `failed`。使用 `GET /jobs/{id}` 查询已提交任务。完成后每个文件包含 `mime` 与 `base64` 或可下载的同源 `url`。拆分结果须逐项提供规格中的 `part`，模型需返回自包含 GLB 2.0。外部贴图和压缩网格的导入能力以校验结果为准。
+返回 `{id,status,files?,error?}`，状态为 `waiting`、`done` 或 `failed`。使用 `GET /jobs/{id}` 查询已提交任务。完成后每个文件包含 `mime` 与 `base64` 或可下载的同源 `url`。模型需返回自包含 GLB 2.0。外部贴图和压缩网格的导入能力以校验结果为准。
 
 ### 美术审核与返修接口
 
@@ -77,7 +77,7 @@ npm start
 | 操作 | 请求和结果 |
 | --- | --- |
 | 查看候选模型 | `GET /api/projects/{项目ID}`。找到 `spec.assets[].modelCandidate`，打开其 `url` 查看该版 GLB。 |
-| 决定模型去向 | `POST /model-review`，提交 `assetKey`、候选 `version` 及 `decision`。采用填 `approve`。返修填 `revise` 和 `feedback`，可选起点 `concept`、`segment` 或 `model`，放在 `fromStage`。手改后先通过 `POST /api/library` 上传 GLB，再用 `adopt` 提交其 `assetId` 和 `assetVersion`。 |
+| 决定模型去向 | `POST /model-review`，提交 `assetKey`、候选 `version` 及 `decision`。采用填 `approve`。返修填 `revise` 和 `feedback`，可选起点 `concept` 或 `model`，放在 `fromStage`。手改后先通过 `POST /api/library` 上传 GLB，再用 `adopt` 提交其 `assetId` 和 `assetVersion`。 |
 | 给地编反馈 | `POST /scene-agent`，提交当前场景 `version`、`mode: "feedback"`、`feedback` 和可调整的实例 `editableIds`。可附 `lockedIds`，或单独用 `allowCamera`、`allowLight` 授权调整。验收时使用返回的新版本和截图。 |
 | 采用引擎中手调的现场 | `POST /scene-agent`，提交 `version` 和 `mode: "adopt"`。读取编辑器现场、核对模型、抓取当前目标镜头并归档，一次完成。 |
 | 确认当前场景 | `POST /approve`，提交场景 `version` 与实际查看的 `witnessUrl`。本地可同时传 `image: {dataUrl: "..."}`，或先用 `POST /witness` 存图。同版本替换待审截图须携带旧图的 `expectedWitnessUrl`。引擎项目验收前会再次核对现场版本。 |
@@ -91,16 +91,15 @@ npm start
 | --- | --- | --- |
 | 暂停 | `action: "pause"` | 该资产暂停并保留已有产物，其他资产可继续。服务重启后仍保持暂停。供应商已受理的任务可能继续运行，其迟到结果不会推进已暂停或改版的资产。 |
 | 原样继续 | `action: "resume"` | 从暂停处继续，已记录的供应商任务可以接着查询。 |
-| 按意见返工 | `action: "revise"`、`feedback`，可选 `fromStage` | 公司模式下，3D Agent 结合当前概念图、组件和可用的模型视图判断先改哪一步。证据不足时返回 `422 REVISION_CLARIFICATION_REQUIRED`，美术可补充意见或指定起点。本地模式支持明确指定阶段或含义清楚的阶段反馈。 |
-| 采用手改产物 | `action: "adopt"`、`stage`、`baseArtifactId` 及下表的内容 | 保存为该资产的新版本，使用手改内容继续后续步骤。单个分件的修改会保留其他分件。 |
+| 按意见返工 | `action: "revise"`、`feedback`，可选 `fromStage` | 公司模式下，3D Agent 结合当前完整概念图和可用的模型视图判断先改哪一步。证据不足时返回 `422 REVISION_CLARIFICATION_REQUIRED`，美术可补充意见或指定起点。本地模式支持明确指定阶段或含义清楚的阶段反馈。 |
+| 采用手改产物 | `action: "adopt"`、`stage`、`baseArtifactId` 及下表的内容 | 保存为该资产的新版本，使用手改内容继续后续步骤。 |
 
-先暂停，再选择继续、返工或采用。编辑时保存当前产物的 `id` 作为 `baseArtifactId`。可在项目 `artifacts` 中按 `assetKey`、`kind` 和分件的 `part` 找到最新且未标记 `superseded` 的产物。
+先暂停，再选择继续、返工或采用。编辑时保存当前产物的 `id` 作为 `baseArtifactId`。可在项目 `artifacts` 中按 `assetKey` 和 `kind` 找到最新且未标记 `superseded` 的产物。
 
 | 手改阶段 | 附加内容 |
 | --- | --- |
 | 美术描述 `brief` | `description`，填写修改后的完整描述 |
 | 概念图 `concept` | `image: {dataUrl: "..."}`，提交改好的图片 |
-| 分件图 `segment` | `part` 填规格中的分件名，`image` 提交该分件改好的图片 |
 | 模型 `model` | 先通过 `POST /api/library` 上传 GLB，再提交 `assetId` 和 `assetVersion`。后端校验通过即采用，可继续替换场景占位或上一版模型。 |
 
 ### 连接编辑器
@@ -115,7 +114,7 @@ npm start
 npm test
 ```
 
-测试覆盖模型和分件产物、工具协议、资产混合复用、场景替换、版本冲突、人工验收、持久化和工程导出。浏览器回归使用临时数据库，运行 `npx playwright install chromium` 后执行 `npm run test:browser`；也可以用 `CHROME_PATH` 指向本机 Chrome 可执行文件。
+测试覆盖整件模型及其可动节点、工具协议、资产混合复用、场景替换、版本冲突、人工验收、持久化和工程导出。浏览器回归使用临时数据库，运行 `npx playwright install chromium` 后执行 `npm run test:browser`；也可以用 `CHROME_PATH` 指向本机 Chrome 可执行文件。
 
 运行 `npm run test:eval` 可核对本地规划提取出的物件、数量及分件。仓库附带一个示例；团队可用原需求和美术从成品整理的标注替换它。见[评估说明](./tests/agent-eval/README.md)。
 

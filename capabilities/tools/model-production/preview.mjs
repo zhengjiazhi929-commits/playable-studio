@@ -43,13 +43,11 @@ const dot3 = (x, y, z, v) => x * v[0] + y * v[1] + z * v[2];
 const light = normalize([-0.45, 0.83, 0.6]);
 const orient = (ax, ay, bx, by, cx, cy) => (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
 
-export function renderFixture(asset, { part, reference = false } = {}) {
+export function renderFixture(asset, { reference = false } = {}) {
   const materials = fixtureMaterials(asset);
-  const all = fixtureGeometry(asset),
-    groups = part ? all.filter((g) => g.name === part) : all;
-  if (!groups.length) throw new Error('未找到要预览的独立部件。');
+  const groups = fixtureGeometry(asset);
   const pixels = rasterize(groups.flatMap(g => [...g.primitives.values()]), materials, {
-    width: 480, height: 380, direction: [2.9, 1.95, 5.1], transparent: Boolean(part), reference,
+    width: 480, height: 380, direction: [2.9, 1.95, 5.1], reference,
   });
   return {
     bytes: packPng(
@@ -65,7 +63,7 @@ export function renderFixture(asset, { part, reference = false } = {}) {
 }
 
 // Both procedural examples and inspected GLBs use the same orthographic depth buffer.
-export function rasterize(primitives, materials, { width, height, direction, transparent, reference, maxSamples = Infinity }) {
+export function rasterize(primitives, materials, { width, height, direction, reference, maxSamples = Infinity }) {
   const eye = normalize(direction);
   const right = normalize([eye[2], 0, -eye[0]]);
   const up = [eye[1] * right[2], eye[2] * right[0] - eye[0] * right[2], -eye[1] * right[0]];
@@ -92,20 +90,18 @@ export function rasterize(primitives, materials, { width, height, direction, tra
   const rgba = Buffer.alloc(w * h * 4),
     zbuffer = new Float32Array(w * h);
   zbuffer.fill(-Infinity);
-  if (!transparent) {
-    const bg = reference ? [246, 235, 212] : [246, 242, 231];
-    const base = h * 0.5 + (my - minY) * zoom;
-    for (let y = 0; y < h; y++)
-      for (let x = 0; x < w; x++) {
-        const i = (y * w + x) * 4,
-          fx = (x - w / 2) / (w * 0.24),
-          fy = (y - base + 7 * scale) / (h * 0.04);
-        const shadow = 0.115 * Math.exp(-fx * fx - fy * fy),
-          upper = 2 * (1 - y / h);
-        for (let c = 0; c < 3; c++) rgba[i + c] = Math.round(bg[c] * (1 - shadow) + upper);
-        rgba[i + 3] = 255;
-      }
-  }
+  const bg = reference ? [246, 235, 212] : [246, 242, 231];
+  const base = h * 0.5 + (my - minY) * zoom;
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4,
+        fx = (x - w / 2) / (w * 0.24),
+        fy = (y - base + 7 * scale) / (h * 0.04);
+      const shadow = 0.115 * Math.exp(-fx * fx - fy * fy),
+        upper = 2 * (1 - y / h);
+      for (let c = 0; c < 3; c++) rgba[i + c] = Math.round(bg[c] * (1 - shadow) + upper);
+      rgba[i + 3] = 255;
+    }
   for (const { positions: pos, normals, material } of primitives) {
     const color = materials[material].srgb.map((v) => v * 255);
     for (let j = 0; j < pos.length; j += 9) {

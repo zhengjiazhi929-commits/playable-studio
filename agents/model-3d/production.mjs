@@ -5,8 +5,6 @@ import { artBrief } from './art-brief.mjs';
 import { askModel } from '../../capabilities/models/gateway.mjs';
 import {
   makeConcept,
-  makeParts,
-  makePartImage,
   makeModel,
   validateModel,
 } from '../../capabilities/tools/model-production/tools.mjs';
@@ -52,7 +50,6 @@ export class ModelProductionAgent {
         });
       }
       case 'concept':
-      case 'segment':
       case 'model':
         return this.media(p, t, change, signal);
       case 'import': {
@@ -82,14 +79,13 @@ export class ModelProductionAgent {
     const decision = await askModel(
       this.env,
       'art',
-      '根据校验结果选择有限返修步骤。输出 step 为 model、segment 或 human；reason 解释。仅分件缺失且有独立部件要求才选择 segment。',
+      '根据校验结果选择 model（按概念图重新生成整件模型）或 human（交给美术）。reason 说明理由。需要的独立节点在同一 GLB 内实现。',
       { issues, asset: assetRow(p, t), attempt: outputs.length },
     );
-    if (!['model', 'segment'].includes(decision.step)) throw problem(422, '模型需要美术处理：' + reason);
+    if (decision.step !== 'model') throw problem(422, '模型需要美术处理：' + reason);
     return (s, j) => {
-      const steps = decision.step === 'segment' ? ['segment', 'model', 'import'] : ['model', 'import'];
       j.lastIssue = signature;
-      for (const op of steps) {
+      for (const op of ['model', 'import']) {
         const n = getTask(s, op + ':' + t.assetKey);
         n.status = 'queued';
         n.repairs++;
@@ -106,34 +102,16 @@ export class ModelProductionAgent {
     const a = assetRow(p, t),
       repo = this.repo,
       key = a.id;
-    if (t.op === 'segment' && a.parts.length === 1)
-      return (s, j) => {
-        j.status = 'skipped';
-        log(s, 'skip', '整体道具跳过拆分。', j.key);
-      };
     const briefFile = lastFile(p, 'brief', key);
     if (!briefFile) throw problem(409, '缺少当前采用的美术描述。');
     const concept = lastFile(p, 'concept', key);
-    let visualInputs = [];
-    if (t.op !== 'concept') {
-      if (!concept) throw problem(409, '缺少当前采用的概念图。');
-      visualInputs = [concept];
-      if (t.op === 'model' && a.parts.length > 1) {
-        const byPart = new Map(artifactsFor(p, 'segment', key).map(file => [file.part, file]));
-        visualInputs = a.parts.map(part => {
-          const file = byPart.get(part);
-          if (!file) throw problem(409, '缺少当前采用的分件图：' + part);
-          return file;
-        });
-      }
-    }
-    const inputArtifactIds = [briefFile.id, ...visualInputs.map(file => file.id)];
+    if (t.op === 'model' && !concept) throw problem(409, '缺少当前采用的概念图。');
+    const inputArtifactIds = t.op === 'model' ? [briefFile.id, concept.id] : [briefFile.id];
     const outputs = (s, j, files) => {
       for (const f of files) {
         if (!f?.bytes?.length) throw problem(502, '生成服务没有返回可存储的文件。');
         const url = repo.saveFile(f.bytes, f.mime);
-        addArtifact(s, j, t.op, url, a.name + ' · ' + labels[t.op] + (f.part ? ' · ' + f.part : ''), {
-          part: f.part,
+        addArtifact(s, j, t.op, url, a.name + ' · ' + labels[t.op], {
           inputArtifactIds,
           reviewRound: j.reviewRound || 1,
           ...(t.op === 'model' ? { generation: j.repairs + 1 } : {}),
@@ -144,21 +122,20 @@ export class ModelProductionAgent {
     if (p.mode === 'local') {
       let files;
       if (t.op === 'concept') files = [makeConcept(a, repo.file(p.references[0].url))];
-      else if (t.op === 'segment') files = a.parts.map((part) => ({ ...makePartImage(a, part), part }));
-      else files = [{ bytes: makeModel(a, makeParts(a)), mime: 'model/gltf-binary' }];
+      else files = [{ bytes: makeModel(a), mime: 'model/gltf-binary' }];
       return (s, j) => outputs(s, j, files);
     }
-    if (!this.provider) throw problem(503, '图像／分件／图生 3D 服务未配置，任务已保留。');
+    if (!this.provider) throw problem(503, '概念图／图生 3D 服务未配置，任务已保留。');
     if (Date.now() - t.beganPollingAt > 25 * 60 * 1000)
       throw problem(409, '已达到本轮等待上限，保留原服务任务 ID。');
     let result;
     if (t.remote?.id) {
       result = await this.provider.poll(t.remote.id, { signal });
     } else {
-      const source = (url, role, part) => ({ ...repo.file(url), role, part });
+      const source = (url, role) => ({ ...repo.file(url), role });
       const inputs = t.op === 'concept'
         ? p.references.map((r) => source(r.url, 'reference'))
-        : visualInputs.map(f => source(f.url, f.kind === 'segment' ? 'part' : 'concept', f.part));
+        : [source(concept.url, 'concept')];
       const brief = JSON.parse(repo.file(briefFile.url).bytes);
       const round = t.reviewRound ? '/review-' + t.reviewRound : '';
       const revision = a.productionRevision ? '/revision-' + a.productionRevision : '';
@@ -203,15 +180,14 @@ export class ModelProductionAgent {
         if (!t.remote?.id) log(s, 'waiting', '外部生成任务已登记，等待期间可继续地编。', j.key);
       };
     if (!result.files?.length) throw problem(502, '供应商任务缺少结果文件。');
+    if (result.files.some(f => f.part !== undefined))
+      throw problem(422, '供应商需返回完整资产的产物。');
     if (
       t.op === 'model'
         ? result.files.length !== 1 || result.files[0].mime !== 'model/gltf-binary'
         : result.files.some((f) => !f.mime.startsWith('image/'))
     )
       throw problem(422, '供应商产物类型与当前阶段不符。');
-    if (t.op === 'segment' && (result.files.length !== a.parts.length ||
-        a.parts.some((n) => !result.files.some((f) => f.part === n))))
-      throw problem(422, '拆分结果没有覆盖要求的全部部件。');
     return (s, j) => outputs(s, j, result.files);
   }
 }

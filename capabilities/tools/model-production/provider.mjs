@@ -2,10 +2,10 @@ import { hasMediaSignature } from './media-format.mjs';
 
 /**
  * Generic company media gateway contract (not a vendor SDK).
- * POST <baseUrl>/jobs receives {stage, asset, instructions?, inputs:[{role,part?,mime,base64}]}.
+ * POST <baseUrl>/jobs receives {stage, asset, instructions?, inputs:[{role,mime,base64}]}.
  * Idempotency-Key is persisted by the caller across resumptions; servers must honour it.
  * GET <baseUrl>/jobs/<id> resumes a job without submitting again.
- * Both endpoints return {id,status:"waiting"|"done"|"failed",error?,files?:[{mime,part?,base64|url}]}.
+ * Both endpoints return {id,status:"waiting"|"done"|"failed",error?,files?:[{mime,base64|url}]}.
  * URLs must be on the configured gateway origin. Gateways should proxy vendor files when necessary.
  */
 const formats = new Map([
@@ -17,8 +17,7 @@ const formats = new Map([
 const validID = (value) => typeof value === 'string' && /^[a-z\d][a-z\d_.:-]{0,179}$/i.test(value);
 const stages = new Map([
   ['concept', ['reference']],
-  ['segment', ['concept']],
-  ['model', ['part', 'concept']],
+  ['model', ['concept']],
 ]);
 const MAX_FILE = 48 * 1024 * 1024,
   MAX_JOB = 64 * 1024 * 1024,
@@ -63,12 +62,7 @@ async function boundedBytes(response, limit) {
 function normalizeMedia(file, bytes) {
   if (!formats.has(file.mime) || !hasMediaSignature(bytes, file.mime))
     throw new MediaGatewayError('媒体文件格式或签名与声明不一致。');
-  if (
-    file.part !== undefined &&
-    (typeof file.part !== 'string' || !file.part.trim() || file.part.length > 160)
-  )
-    throw new MediaGatewayError('媒体文件的分件名称不合法。');
-  return { bytes, mime: file.mime, ext: formats.get(file.mime), ...(file.part ? { part: file.part } : {}) };
+  return { bytes, mime: file.mime, ext: formats.get(file.mime) };
 }
 
 export function createArtProvider({ baseUrl, apiKey = '', fetchImpl = fetch, timeoutMs = 30000 } = {}) {
@@ -143,6 +137,7 @@ export function createArtProvider({ baseUrl, apiKey = '', fetchImpl = fetch, tim
     let total = 0;
     for (const file of data.files) {
       if (!file || !formats.has(file.mime)) throw new MediaGatewayError('媒体服务返回的文件类型不受支持。');
+      if (file.part !== undefined) throw new MediaGatewayError('媒体服务应返回完整资产的产物。');
       let content;
       if (typeof file.base64 === 'string' && file.url === undefined) {
         if (
@@ -185,14 +180,17 @@ export function createArtProvider({ baseUrl, apiKey = '', fetchImpl = fetch, tim
         !Array.isArray(inputs) ||
         !inputs.length ||
         inputs.length > 64 ||
+        (stage === 'model' && inputs.length !== 1) ||
         !inputs.some((f) => stages.get(stage).includes(f?.role))
       )
-        throw new MediaGatewayError('媒体任务缺少必需的参考图、概念图或分件图。');
+        throw new MediaGatewayError('概念图任务需要风格参考图，3D 模型任务需要一张资产概念图。');
+      if (inputs.some(input => input?.part !== undefined))
+        throw new MediaGatewayError('媒体任务需要完整资产的图像。');
       let total = 0;
       const list = inputs.map((input) => {
         if (
           !input ||
-          !['reference', 'concept', 'part'].includes(input.role) ||
+          !['reference', 'concept'].includes(input.role) ||
           !['image/png', 'image/jpeg', 'image/webp'].includes(input.mime) ||
           !(input.bytes instanceof Uint8Array)
         )
@@ -206,7 +204,6 @@ export function createArtProvider({ baseUrl, apiKey = '', fetchImpl = fetch, tim
           role: input.role,
           mime: input.mime,
           base64: content.toString('base64'),
-          ...(input.part ? { part: input.part } : {}),
         };
       });
       const request = {

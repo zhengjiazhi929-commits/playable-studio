@@ -184,12 +184,12 @@ test('recovery reopens the visual gate on legacy auto-published models before fi
   assert.equal(flow.repo.cards().find((c) => c.version === 1).approval, undefined);
 });
 
-test('artist can select the first affected stage, including skipping segmentation for a one-piece model', () => {
+test('artist can revise a whole concept or model, including a model with an articulated door', () => {
   const oven = { parts: ['body', 'door'] };
-  assert.equal(revisionStart({ feedback: '请修正拆分边缘' }, oven), 'segment');
+  assert.equal(revisionStart({ feedback: '请修正整机概念图' }, oven), 'concept');
   assert.equal(revisionStart({ feedback: '修正铰链转轴' }, oven), 'model');
   assert.equal(revisionStart({ feedback: '修正外观', fromStage: 'model' }, oven), 'model');
-  assert.equal(revisionStart({ feedback: '重做拆分' }, { parts: ['body'] }), 'model');
+  assert.throws(() => revisionStart({ feedback: '修改', fromStage: 'segment' }, oven), invalid);
   assert.throws(() => revisionStart({ feedback: '修改', fromStage: 'import' }, oven), invalid);
 });
 

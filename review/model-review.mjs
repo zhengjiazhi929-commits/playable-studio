@@ -42,7 +42,7 @@ export function stageModelReview(repo, project, task, modelUrl, validation) {
   log(project, 'model-review', asset.name + ' · ' + gate.error, gate.key);
 }
 
-const stages = ['concept', 'segment', 'model'];
+const stages = ['concept', 'model'];
 
 export function recordDecision(asset, candidate, decision, details = {}) {
   const entry = { ...candidate, decision, decidedAt: now(), ...details };

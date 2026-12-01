@@ -4,7 +4,7 @@ import { addArtifact, artifactsFor, done, finishTask, getTask, labels, lastFile,
 import { checkedManualModel, diagnoseRevision, recordDecision, stageModelReview, supersedeModelArtifacts } from '../review/model-review.mjs';
 import { imageUpload } from '../storage/files.mjs';
 
-const stages = ['brief', 'concept', 'segment', 'model', 'import', 'review'];
+const stages = ['brief', 'concept', 'model', 'import', 'review'];
 const revision = asset => asset.productionRevision ?? 0;
 
 function checkedAsset(project, input) {
@@ -40,14 +40,11 @@ function pause(project, asset) {
 }
 
 function validateBase(project, asset, input) {
-  const { stage, part, baseArtifactId } = input;
-  if (!['brief', 'concept', 'segment', 'model'].includes(stage))
-    throw problem(422, '请选择美术描述、概念图、组件图或模型。');
-  if (stage === 'segment' && (!asset.parts.includes(part) || asset.parts.length < 2))
-    throw problem(422, '请选择这款资产已有的分件。');
+  const { stage, baseArtifactId } = input;
+  if (!['brief', 'concept', 'model'].includes(stage))
+    throw problem(422, '请选择美术描述、概念图或模型。');
   const target = getTask(project, stage + ':' + asset.id);
-  const base = artifactsFor(project, stage, asset.id)
-    .findLast(f => stage !== 'segment' || f.part === part);
+  const base = lastFile(project, stage, asset.id);
   if (!base || base.id !== baseArtifactId || !done(target) || !target.deps.every(key => done(getTask(project, key))))
     throw problem(409, '所选产物尚未生成或已更新，请从当前有效产物继续。');
   return { target, base };
@@ -106,7 +103,6 @@ function adopt(repo, project, asset, input) {
   base.superseded = true;
   const extra = {
     source: 'manual', baseArtifactId: base.id, productionRevision: revision(asset) + 1,
-    ...(input.stage === 'segment' ? {part: input.part} : {}),
   };
   addArtifact(project, target, input.stage, file, asset.name + ' · ' + labels[input.stage] + '（人工修改）', extra);
   if (card) {

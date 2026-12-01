@@ -9,7 +9,7 @@ import { Repository } from '../../storage/database.mjs';
 import { expand } from '../../workflows/production.mjs';
 import { makeModel, makeReference } from '../../capabilities/tools/model-production/tools.mjs';
 
-// A submitted segment job is being polled when the artist takes over. This
+// A submitted model job is being polled when the artist takes over. This
 // provider deliberately ignores AbortSignal, like a vendor already rendering.
 async function pollingAsset(t, { withApple = false } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'takeover-fencing-'));
@@ -59,11 +59,11 @@ async function pollingAsset(t, { withApple = false } = {}) {
       brief.status = 'done';
       addArtifact(p, brief, 'brief', repo.saveFile(Buffer.from('{"description":"苹果"}'), 'application/json'), '美术描述');
     }
-    Object.assign(getTask(p, 'segment:oven'), {
+    Object.assign(getTask(p, 'model:oven'), {
       remote: { id: 'old-job' }, requestKey: 'old-submission-key', status: 'waiting',
     });
   });
-  const key = id + '/segment:oven';
+  const key = id + '/model:oven';
   harness.pump();
   const oldRun = harness.active.get(key).promise;
   assert.deepEqual(polls, ['old-job']);
@@ -74,7 +74,7 @@ async function pollingAsset(t, { withApple = false } = {}) {
 }
 
 for (const outcome of ['done', 'provider failure', 'rejected request']) {
-  test('late segment callback is fenced after manual adoption: ' + outcome, async t => {
+  test('late model callback is fenced after manual adoption: ' + outcome, async t => {
     const f = await pollingAsset(t);
     const base = f.repo.get(f.id).artifacts.at(-1);
     f.control('adopt', 1, {
@@ -84,14 +84,14 @@ for (const outcome of ['done', 'provider failure', 'rejected request']) {
     f.harness.pump();
     await f.harness.active.get(f.key).promise;
     const current = f.repo.get(f.id);
-    const replacement = getTask(current, 'segment:oven');
+    const replacement = getTask(current, 'model:oven');
     assert.equal(replacement.remote.id, 'replacement-job');
     assert.notEqual(replacement.requestKey, 'old-submission-key');
     assert.equal(current.artifacts.at(-1).source, 'manual');
     if (outcome === 'rejected request') f.delayed.reject(Error('obsolete network failure'));
     else f.delayed.resolve({
       id: 'old-job', status: outcome === 'done' ? 'done' : 'failed',
-      files: ['body', 'door'].map(part => ({ ...f.image, part })),
+      files: [{ bytes: makeModel({ name: '烤箱', parts: ['body', 'door'] }), mime: 'model/gltf-binary' }],
     });
     await f.oldRun;
     assert.deepEqual(f.repo.get(f.id), current, 'late result must not change even the project timestamp');
@@ -105,7 +105,7 @@ test('resuming without edits polls the original provider job instead of submitti
   await f.harness.active.get(f.key).promise;
   assert.deepEqual(f.polls, ['old-job', 'old-job']);
   assert.deepEqual(f.submissions, []);
-  assert.equal(getTask(f.repo.get(f.id), 'segment:oven').requestKey, 'old-submission-key');
+  assert.equal(getTask(f.repo.get(f.id), 'model:oven').requestKey, 'old-submission-key');
 });
 
 test('暂停烤箱的在途请求释放执行槽，同项目的苹果独立生成并进入美术审核', async t => {
@@ -119,7 +119,7 @@ test('暂停烤箱的在途请求释放执行槽，同项目的苹果独立生�
   }
   const p = f.repo.get(f.id);
   assert.equal(p.spec.assets.find(a => a.id === 'oven').productionPaused, true);
-  assert.equal(getTask(p, 'segment:oven').status, 'queued');
+  assert.equal(getTask(p, 'model:oven').status, 'queued');
   assert.deepEqual(f.polls, ['old-job']);
   assert.deepEqual(f.submissions.map(r => [r.asset.id, r.stage]), [['apple', 'concept'], ['apple', 'model']]);
   assert.equal(p.spec.assets.find(a => a.id === 'apple').modelCandidate.status, 'pending');

@@ -192,7 +192,7 @@ export async function parseSpec(brief, mode, env) {
     const result = await askModel(
       env,
       'main',
-      '你是制作规划 Agent，从需求单提取美术制作规格。生成 summary、rules、sceneNotes、acceptance、assumptions 以及 assets。每款模型一项，每项 id 为英文小写字母数字或横线，name 中文，kind（oven/counter/apple/coffee/prop 等）、instances 整数、parts 英文部件清单、description。每项 requirements 包含原文明示的 colors、excludedColors、uses、excludedUses、details（外观与材质），均为字符串数组。要求该模型新做或禁用复用时写 reusePolicy=new。输出 sceneItems，每项用 assetKey 引用资产，并给 layoutNotes（此物件的布局要求）和 acceptance（此物件的验收条件），实例 ID 由后端分配。只对明确许可的叠放对象输出 overlapPairs（二元素资产 ID 数组的列表）。区分原文和推断。',
+      '你是制作规划 Agent，从需求单提取美术制作规格。生成 summary、rules、sceneNotes、acceptance、assumptions 以及 assets。每款模型一项，每项 id 为英文小写字母数字或横线，name 中文，kind（oven/counter/apple/coffee/prop 等）、instances 整数、parts 列需求明确指定的可动或交互节点，无此要求时用 body、description。每项 requirements 包含原文明示的 colors、excludedColors、uses、excludedUses、details（外观与材质），均为字符串数组。要求该模型新做或禁用复用时写 reusePolicy=new。输出 sceneItems，每项用 assetKey 引用资产，并给 layoutNotes（此物件的布局要求）和 acceptance（此物件的验收条件），实例 ID 由后端分配。只对明确许可的叠放对象输出 overlapPairs（二元素资产 ID 数组的列表）。区分原文和推断。',
       { brief },
     );
     const spec = validateSpec(result);

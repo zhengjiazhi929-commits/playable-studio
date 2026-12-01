@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { problem } from '../core/errors.mjs';
 import { LABELS } from '../agents/planning/parse-spec.mjs';
-import { makeModel, makeParts, validateModel } from '../capabilities/tools/model-production/tools.mjs';
+import { makeModel, validateModel } from '../capabilities/tools/model-production/tools.mjs';
 import { assetRequirements } from './asset-requirements.mjs';
 
 export function seedCatalog(repo) {
@@ -10,7 +10,7 @@ export function seedCatalog(repo) {
     if (repo.cards().some((a) => a.id === id)) continue;
     const { name, tags } = LABELS.get(kind),
       a = { id, name, kind, parts: ['body'] };
-    const bytes = makeModel(a, makeParts(a)),
+    const bytes = makeModel(a),
       evidence = validateModel(bytes, a);
     if (!evidence.ok) throw Error('样例模型校验失败：' + JSON.stringify(evidence.issues));
     repo.putCard({

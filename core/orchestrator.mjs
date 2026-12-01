@@ -7,7 +7,7 @@ import { createArtProvider } from '../capabilities/tools/model-production/provid
 import { ModelProductionAgent } from '../agents/model-3d/production.mjs';
 import { migrateLegacyModelReviews } from '../review/model-review.mjs';
 import { expand, runPlanningTask, resolveMatch } from '../workflows/production.mjs';
-import { reviewModel, replaceFailedAsset } from '../workflows/model-production.mjs';
+import { reviewModel, replaceFailedAsset, migrateWholeAssetTasks } from '../workflows/model-production.mjs';
 import { takeOverModel } from '../workflows/model-takeover.mjs';
 import { SceneProduction } from '../workflows/scene-production.mjs';
 import { assetRow, done, getTask, pausedForTask, canClaimTask, ownsClaim, recompute, task } from './task-state.mjs';
@@ -113,8 +113,11 @@ export class Harness {
     return p;
   }
   recover() {
-    for (const s of this.repo.list().filter((p) => ['running', 'attention', 'review'].includes(p.status)))
-      this.repo.change(s.id, (p) => {
+    for (const summary of this.repo.list()) {
+      const active = ['running', 'attention', 'review'].includes(summary.status);
+      this.repo.change(summary.id, (p) => {
+        migrateWholeAssetTasks(p);
+        if (!active) return;
         if (p.tasks.some((t) => t.key === 'match')) {
           p.tasks = p.tasks.filter((t) => t.key !== 'match');
           if (done(getTask(p, 'parse'))) {
@@ -128,7 +131,8 @@ export class Harness {
             if (!pausedForTask(p, t)) log(p, 'resume', '已恢复中断的任务，沿用原请求标识。', t.key);
           }
         recompute(p);
-      });
+      }, p => Array.isArray(p.tasks) && (active || p.tasks.some(t => t.op === 'segment')));
+    }
     this.kick();
   }
 
