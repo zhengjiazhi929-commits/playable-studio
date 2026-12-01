@@ -125,7 +125,8 @@ test('本地 HTTP 混合资产项目、导入、编辑、验收、导出及重�
   assert.equal(p.spec.assets.find((a) => a.id === 'oven').match.status, 'new');
   assert.equal(p.scene.objects.length, 3);
   assert.equal(p.tasks.find((t) => t.op === 'layout').deps[0], 'parse');
-  assert.ok(p.tasks.some((t) => t.op === 'segment' && t.status === 'done'));
+  assert.ok(!p.tasks.some(t => t.op === 'segment'));
+  assert.deepEqual(p.tasks.find(t => t.key === 'model:oven').deps, ['concept:oven']);
   const target = p.scene.objects.find((o) => o.assetKey === 'oven'),
     v = p.scene.version;
   const patch = { version: v, changes: [{ id: target.id, x: 4, z: 2, rotation: 57 }] };

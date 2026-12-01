@@ -4,8 +4,7 @@ export const modelStageLabels = {
   planning: '需求解析与项目规划',
   brief: '需求转美术描述',
   concept: '2D 概念图生成',
-  segment: '2D 图片组件拆分',
-  model: '组件生成 3D 模型',
+  model: '完整概念图生成 3D 模型',
   scene: '地编 Agent',
 };
 
@@ -50,7 +49,7 @@ export async function openModelSettings(afterSave) {
       <div data-providers>${snapshot.providers.map(providerFields).join('')}</div>
     </section>
     <section><h3>各环节使用的模型</h3>
-      <p class="field-help">规划、美术描述和地编使用 <code>/chat/completions</code>。概念图、组件拆分和图生 3D 使用 <code>/jobs</code> 异步任务接口。模型 ID 按供应商提供的名称填写。</p>
+      <p class="field-help">规划、美术描述和地编使用 <code>/chat/completions</code>。概念图和图生 3D 使用 <code>/jobs</code> 异步任务接口。模型 ID 按供应商提供的名称填写。</p>
       ${Object.entries(modelStageLabels)
         .map(([key, title]) => stageFields(key, title, snapshot.stages[key], snapshot.defaults[key]))
         .join('')}

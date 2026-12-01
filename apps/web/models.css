@@ -65,7 +65,6 @@
 .mw-progress,
 .mw-tools,
 .mw-footer,
-.mw-parts,
 .mw-history,
 .mw-reference,
 .mw-option,
@@ -88,8 +87,7 @@
 }
 .mw-line,
 .mw-tools,
-.mw-footer,
-.mw-parts {
+.mw-footer {
   flex-wrap: wrap;
 }
 .mw-card,
@@ -562,11 +560,6 @@
   background: #f5f6f8;
   border-radius: 4px;
 }
-.mw-parts {
-  padding: 10px 14px;
-  border-bottom: 1px solid var(--mw-line);
-}
-.mw-parts button,
 .mw-history button {
   display: inline-flex;
   align-items: center;
@@ -578,13 +571,11 @@
   color: var(--mw-secondary);
   padding: 5px 8px;
 }
-.mw-parts [aria-pressed='true'],
 .mw-history [aria-pressed='true'] {
   border-color: #819cef;
   color: var(--mw-blue);
   background: #f2f5ff;
 }
-.mw-parts img,
 .mw-history img {
   width: 32px;
   height: 27px;

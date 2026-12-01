@@ -2,9 +2,9 @@ import { createHash } from 'node:crypto';
 import { createArtProvider } from '../tools/model-production/provider.mjs';
 import { problem } from '../../core/errors.mjs';
 
-const mediaStages = new Set(['concept', 'segment', 'model']);
+const mediaStages = new Set(['concept', 'model']);
 const legacyProvider = '~env-art';
-const stageNames = { concept: '2D 概念图', segment: '组件拆分', model: '图生 3D' };
+const stageNames = { concept: '2D 概念图', model: '图生 3D' };
 export const maxMediaWaitMs = 25 * 60 * 1000;
 const endpointId = (url) => url && createHash('sha256').update(url.replace(/\/+$/, '')).digest('hex');
 
@@ -75,7 +75,7 @@ export class MediaJobs {
   restoreTask(p, t) {
     if (
       p.mode !== 'connected' ||
-      !mediaStages.has(t.op) ||
+      (!mediaStages.has(t.op) && t.op !== 'segment') ||
       !t.remote?.id ||
       t.remote.finished ||
       ['done', 'skipped'].includes(t.status) ||
@@ -102,12 +102,7 @@ export class MediaJobs {
   // undefined: ordinary local/non-media task. false: keep queued without
   // spending an execution slot. Otherwise the returned route is pinned for this claim.
   admit(p, t) {
-    if (
-      p.mode !== 'connected' ||
-      !mediaStages.has(t.op) ||
-      (t.op === 'segment' && p.spec.assets.find((a) => a.id === t.assetKey)?.parts.length === 1)
-    )
-      return;
+    if (p.mode !== 'connected' || !mediaStages.has(t.op)) return;
     const key = mediaRequestKey(p, t);
     const old = this.pending.get(key);
     const pin =
@@ -181,12 +176,14 @@ export class MediaJobs {
       if (job.remoteId) result = await adapter.poll(job.remoteId, { signal, statusOnly: !request });
       else {
         const { inputs, ...body } = request();
+        if (body.stage !== job.stage || !mediaStages.has(job.stage) || inputs.some(input => input.part !== undefined))
+          throw problem(422, '媒体任务仅支持完整资产概念图与整图建模。');
         // Keep the response to an accepted submission even if the artist takes
         // over while it is in flight. The project fence still discards stale output.
         result = await adapter.submit(
           {
             ...body,
-            inputs: inputs.map(({ url, role, part }) => ({ ...this.repo.file(url), role, part })),
+            inputs: inputs.map(({ url, role }) => ({ ...this.repo.file(url), role })),
             idempotencyKey: job.key,
             ...(job.model && { model: job.model }),
           },
@@ -251,7 +248,9 @@ export class MediaJobs {
       if (this.sweeps.size >= 2) break;
       let route;
       try {
-        route = this.resolve(job.stage, job);
+        // Retired split jobs may still occupy a real supplier slot. Poll the
+        // original, pinned endpoint; never submit a new split request.
+        route = this.resolve(job.stage === 'segment' ? 'model' : job.stage, job);
       } catch {
         /* Retry when credentials become readable. */
       }

@@ -7,7 +7,6 @@ export const roles = {
   feedback: 'scene',
   brief: 'art',
   concept: 'art',
-  segment: 'art',
   model: 'art',
   import: 'art',
   review: 'art',

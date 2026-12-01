@@ -1,4 +1,3 @@
-import { partNames } from './geometry.mjs';
 import { encodeFixture, inspectGlb } from './glb.mjs';
 import { renderFixture } from './preview.mjs';
 
@@ -12,16 +11,8 @@ export function makeConcept(asset, reference) {
   return renderFixture(asset);
 }
 
-export function makeParts(asset) {
-  return { parts: partNames(asset), mode: 'local-fixture' };
-}
-export function makePartImage(asset, partName) {
-  return renderFixture(asset, { part: partName });
-}
-
-export function makeModel(asset, parts = makeParts(asset)) {
-  const names = partNames({ ...asset, parts: Array.isArray(parts) ? parts : parts.parts });
-  return encodeFixture(asset, names);
+export function makeModel(asset) {
+  return encodeFixture(asset);
 }
 export function validateModel(buffer, asset) {
   return inspectGlb(buffer, asset);

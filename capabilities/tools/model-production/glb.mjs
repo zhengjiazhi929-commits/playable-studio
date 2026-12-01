@@ -1,8 +1,8 @@
 import { fixtureMaterials, fixtureGeometry } from './geometry.mjs';
 import { hasMediaSignature } from './media-format.mjs';
 
-export function encodeFixture(asset, partNames) {
-  const groups = fixtureGeometry(asset, partNames);
+export function encodeFixture(asset) {
+  const groups = fixtureGeometry(asset);
   const materials = fixtureMaterials(asset);
   const doc = {
     asset: {
@@ -411,7 +411,7 @@ export function inspectGlb(bytes, asset = {}) {
     if (evidence.primitiveCount === 0) fail('empty_geometry', '场景中没有可渲染网格。', 'model');
     for (const required of requiredParts) {
       const match = namedParts.get(required) ?? (wholeModel ? firstMesh : undefined);
-      if (!match) fail('missing_part', '缺少独立可渲染部件「' + required + '」。', 'segment');
+      if (!match) fail('missing_part', '缺少独立可渲染部件「' + required + '」。', 'model');
       else evidence.parts.push({ required, ...match });
     }
   } catch (error) {

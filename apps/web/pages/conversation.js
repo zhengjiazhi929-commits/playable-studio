@@ -4,7 +4,7 @@ import { pendingSpecTab, workbenchIcon as icon } from './spec-workbench.js';
 // The draft belongs to the project, including when the central workbench changes tabs.
 const sessions = new Map();
 const targetNames = { project: '整个项目', rules: '玩法规则', assets: '资产清单', layout: '场景要求', acceptance: '验收标准', scene: '场景调整', model: '模型返修' };
-const stageNames = { concept: '2D 概念图', segment: '组件拆分', model: '3D 模型' };
+const stageNames = { concept: '2D 概念图', model: '3D 模型' };
 function draftFor(projectId) {
   if (!sessions.has(projectId)) {
     let saved;
@@ -52,11 +52,8 @@ export function chatModelState(p) {
 function modelOption(row) {
   return JSON.stringify([row.assetKey, row.version]);
 }
-function modelStageOptions(p, choice, stage) {
-  const row = chatModelState(p).find(item => item.version != null && modelOption(item) === choice);
-  const asset = row && p.spec.assets.find(item => item.id === row.assetKey);
+function modelStageOptions(stage) {
   return '<option value="">按意见判断</option>' + Object.entries(stageNames)
-    .filter(([key]) => key !== 'segment' || (asset?.parts?.length || 0) > 1)
     .map(([key, name]) => '<option value="' + key + '"' + (stage === key ? ' selected' : '') + '>' + name + '</option>').join('');
 }
 function modelTargets(p, selected) {
@@ -91,7 +88,7 @@ export function chatHTML(p) {
     '</select></label><button class="pc-send" type="submit" aria-label="发送项目消息"' + (draft.sending ? ' disabled' : '') + '>' + icon('send') + '</button></div>' +
     '<label class="pc-slot" ' + (draft.target !== 'scene' ? 'hidden' : '') + '><span>调整对象</span><select name="slot">' + sceneTargets(p, draft.slot) + '</select></label>' +
     '<label class="pc-slot" ' + (draft.target !== 'model' ? 'hidden' : '') + '><span>返修模型</span><select name="model">' + modelTargets(p, draft.model) + '</select></label>' +
-    '<label class="pc-slot" ' + (draft.target !== 'model' || !draft.model ? 'hidden' : '') + '><span>返修起点</span><select name="stage">' + modelStageOptions(p, draft.model, draft.stage) + '</select></label>' +
+    '<label class="pc-slot" ' + (draft.target !== 'model' || !draft.model ? 'hidden' : '') + '><span>返修起点</span><select name="stage">' + modelStageOptions(draft.stage) + '</select></label>' +
     '<p class="pc-pending" role="status"' + (draft.sending ? '' : ' hidden') + '>正在处理这条消息…</p>' +
     '<p class="pc-error" role="alert"' + (draft.error ? '' : ' hidden') + '>' + html(draft.error || '') + '</p></form></aside>';
 }
@@ -114,7 +111,7 @@ export function wireChat(p, refresh) {
     draft.text = box.value;
     draft.target = scope.value;
     draft.slot = slot.value;
-    if (draft.model !== model.value) stage.innerHTML = modelStageOptions(p, model.value, '');
+    if (draft.model !== model.value) stage.value = '';
     draft.model = model.value;
     draft.stage = stage.value;
     save(p.id, draft);

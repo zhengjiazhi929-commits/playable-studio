@@ -3,8 +3,8 @@ import { join } from 'node:path';
 import { problem } from '../../core/errors.mjs';
 import { ModelSecrets } from '../../storage/model-secrets.mjs';
 
-export const modelStages = Object.freeze(['planning', 'brief', 'concept', 'segment', 'model', 'scene']);
-const mediaStages = new Set(['concept', 'segment', 'model']);
+export const modelStages = Object.freeze(['planning', 'brief', 'concept', 'model', 'scene']);
+const mediaStages = new Set(['concept', 'model']);
 const defaults = () => Object.fromEntries(modelStages.map((stage) => [stage, null]));
 const record = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const gatewayId = '~env-gateway',
@@ -62,9 +62,12 @@ export class ModelSettings {
 
   state() {
     const row = this.repo.modelSettings();
-    return row
-      ? { revision: row.revision, ...JSON.parse(row.state) }
-      : { revision: 0, providers: [], stages: defaults() };
+    if (!row) return { revision: 0, providers: [], stages: defaults() };
+    const saved = JSON.parse(row.state);
+    return {
+      revision: row.revision, providers: saved.providers,
+      stages: Object.fromEntries(modelStages.map(stage => [stage, saved.stages[stage] ?? null])),
+    };
   }
 
   publicView(state = this.state()) {

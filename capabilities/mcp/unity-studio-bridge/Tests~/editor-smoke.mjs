@@ -13,7 +13,7 @@ const editor = join(dir, 'Assets', 'Editor');
 await mkdir(editor, { recursive: true });
 await mkdir(join(dir, 'Packages'));
 await writeFile(join(dir, '.studio-smoke'), '');
-await writeFile(join(dir, 'oven.glb'), encodeFixture({ id: 'oven', kind: 'oven', name: 'Oven' }, ['body', 'door']));
+await writeFile(join(dir, 'oven.glb'), encodeFixture({ id: 'oven', kind: 'oven', name: 'Oven', parts: ['body', 'door'] }));
 const pkg = fileURLToPath(new URL('../', import.meta.url)).replaceAll('\\', '/');
 await writeFile(join(dir, 'Packages', 'manifest.json'), JSON.stringify({
   dependencies: { 'com.playablestudio.scene-bridge': 'file:' + pkg }

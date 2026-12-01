@@ -63,7 +63,7 @@ export function kindOf(asset = {}) {
   return 'prop';
 }
 
-export function partNames(asset = {}) {
+function partNames(asset = {}) {
   if (Array.isArray(asset.parts) && asset.parts.length) {
     const names = asset.parts.map((p) => (typeof p === 'string' ? p.trim() : ''));
     if (
@@ -71,7 +71,7 @@ export function partNames(asset = {}) {
       names.some((n) => !n || n.length > 160) ||
       new Set(names).size !== names.length
     ) {
-      throw new Error('模型分件名称必须非空且唯一，最多 64 项。');
+      throw new Error('模型节点名称必须非空且唯一，最多 64 项。');
     }
     return names;
   }
@@ -158,8 +158,8 @@ function feet(g, xs, zs) {
   for (const x of xs) for (const z of zs) box(g, 'ink', [x, 0.055, z], [0.16, 0.11, 0.15], 0.02);
 }
 
-export function fixtureGeometry(asset, names = partNames(asset)) {
-  const groups = names.map(group);
+export function fixtureGeometry(asset) {
+  const groups = partNames(asset).map(group);
   const matching = (regex) => groups.find((g) => regex.test(g.name));
   const doorName = /door|炉门|箱门|柜门|门板|门/i;
   let body =

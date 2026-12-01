@@ -106,7 +106,6 @@ function navHTML(p, tab, page) {
     const steps = [
       ['brief', '美术描述', 'file'],
       ['concept', '2D 概念图', 'grid'],
-      ['segment', '组件拆分', 'scene'],
       ['model', '3D 模型', 'cube'],
       ['import', '引擎与材质', 'link'],
       ['review', '美术验收', 'checklist'],

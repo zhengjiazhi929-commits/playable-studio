@@ -6,10 +6,31 @@ import { checkedManualModel, recordDecision, diagnoseRevision, queueModelRevisio
 
 export function addModelTasks(ensure, asset, after) {
   let dependency = after;
-  for (const stage of ['brief', 'concept', 'segment', 'model', 'import', 'review']) {
+  for (const stage of ['brief', 'concept', 'model', 'import', 'review']) {
     dependency = ensure(stage, [dependency], asset).key;
   }
   return dependency;
+}
+
+// Preserve delivered models and their audit trail. An interrupted legacy render
+// that actually used split images must never be adopted as a whole-image run.
+export function migrateWholeAssetTasks(project) {
+  const retired = project.tasks.filter(t => t.op === 'segment');
+  if (!retired.length) return;
+  for (const split of retired) {
+    const model = getTask(project, 'model:' + split.assetKey);
+    if (!model) continue;
+    model.deps = ['concept:' + split.assetKey];
+    const multipart = project.spec.assets.find(asset => asset.id === split.assetKey)?.parts?.length > 1;
+    if (!multipart || done(model) || !(model.requestKey || model.remote?.id)) continue;
+    Object.assign(model, {
+      status: 'blocked', error: '旧模型任务使用了部件图。点击重试即可按资产整张概念图生成新模型。',
+      // Supersede the original supplier idempotency key, including ambiguous POSTs.
+      remote: null, mediaRoute: null, requestKey: null, repairs: (model.repairs || 0) + 1,
+      terminalFailure: false, nextAt: 0, beganPollingAt: null,
+    });
+  }
+  project.tasks = project.tasks.filter(t => t.op !== 'segment');
 }
 
 function pendingReview(p, input) {

@@ -15,8 +15,8 @@ function normalize(input) {
   const text = typeof input.text === 'string' ? input.text.trim() : '';
   if (!text || text.length > 3000) throw problem(422, '对话内容需填写 1–3000 字。');
   if (!Object.hasOwn(labels, target)) throw problem(422, '对话目标无效。');
-  if (fromStage !== undefined && (target !== 'model' || !['concept', 'segment', 'model'].includes(fromStage)))
-    throw problem(422, '请在模型返修中选择概念图、组件拆分或 3D 模型作为起点。');
+  if (fromStage !== undefined && (target !== 'model' || !['concept', 'model'].includes(fromStage)))
+    throw problem(422, '请在模型返修中选择概念图或 3D 模型作为起点。');
   const requestId = input.requestId ?? newId();
   if (typeof requestId !== 'string' || !requestId.trim() || requestId.length > 150)
     throw problem(422, '对话请求标识无效。');
@@ -210,8 +210,6 @@ export class ProjectConversation {
         if (input.version !== candidate.version)
           return write('请重新选择' + asset.name + '当前的模型 v' + candidate.version + '，再发送意见。');
         if (!question(input.text)) {
-          if (input.fromStage === 'segment' && (asset.parts?.length ?? 0) < 2)
-            return write('这款模型只有一个部件，没有组件拆分任务。请选择概念图或 3D 模型作为返修起点。');
           const named = p.spec.assets.filter(a => input.text.includes(a.name));
           if (named.length && !named.some(a => a.id === asset.id))
             return write('文字中提到的模型与当前选择的' + asset.name + '不同，请确认需要返工的模型。');

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { makeReference, makeConcept, makeParts, makePartImage, makeModel, validateModel } from '../../capabilities/tools/model-production/tools.mjs';
+import { makeReference, makeConcept, makeModel, validateModel } from '../../capabilities/tools/model-production/tools.mjs';
 import { createArtProvider, MediaGatewayError } from '../../capabilities/tools/model-production/provider.mjs';
 import { modelReviewPreview } from '../../capabilities/tools/model-production/review-preview.mjs';
 
@@ -34,19 +34,15 @@ function modifyModel(edit) {
 
 test('fixture pack produces identifiable images and renderable GLB with articulated named parts', () => {
   const concept = makeConcept(oven, ref);
-  const parts = makeParts(oven);
-  const door = makePartImage(oven, 'door');
-  for (const image of [ref, concept, door]) {
+  for (const image of [ref, concept]) {
     assert.equal(image.mime, 'image/png');
     assert.equal(image.mode, 'local-fixture');
     assert.equal(image.bytes.toString('ascii', 1, 4), 'PNG');
     assert.ok(image.bytes.length > 600);
   }
   assert.notDeepEqual(concept.bytes, ref.bytes);
-  assert.notDeepEqual(concept.bytes, door.bytes);
-  assert.deepEqual(parts.parts, ['body', 'door']);
   assert.throws(() => makeConcept(oven), /参考图/);
-  assert.throws(() => makeParts({ parts: ['door', 'door'] }), /唯一/);
+  assert.throws(() => makeModel({ parts: ['door', 'door'] }), /唯一/);
   const doc = JSON.parse(glb.subarray(20, 20 + glb.readUInt32LE(12)).toString('utf8'));
   assert.equal(doc.asset.extras.companyStyleApproved, false);
   assert.equal(doc.asset.extras.productionMode, 'local-fixture');
@@ -144,7 +140,7 @@ test('gate rejects corrupt GLBs, absent parts, material dependencies and malform
         doc.nodes[2].name = 'knob';
       }),
       'missing_part',
-      'segment',
+      'model',
     ],
     [
       modifyModel((doc) => {
@@ -207,7 +203,7 @@ test('gateway submits actual reference bytes and retries with the same idempoten
   assert.equal(calls[2].options.body, undefined);
 });
 
-test('model generation accepts component crops and downloads the model from the same gateway', async () => {
+test('a multipart model uses one whole concept and downloads the model from the same gateway', async () => {
   const calls = [];
   const provider = createArtProvider({
     baseUrl,
@@ -222,16 +218,26 @@ test('model generation accepts component crops and downloads the model from the 
       return new Response(glb);
     },
   });
-  const part = makePartImage(oven, 'door');
+  const concept = makeConcept(oven, ref);
+  const input = { ...concept, role: 'concept' };
   const result = await provider.submit({
     stage: 'model',
     asset: oven,
-    inputs: [{ ...part, role: 'part', part: 'door' }],
+    inputs: [input],
     idempotencyKey: 'oven.model',
   });
   assert.deepEqual(result.files[0].bytes, glb);
   assert.equal(calls[1].url, baseUrl + '/files/oven.glb');
-  assert.deepEqual(JSON.parse(calls[0].options.body).inputs[0].part, 'door');
+  const body = JSON.parse(calls[0].options.body);
+  assert.deepEqual(body.inputs, [{ role: 'concept', mime: concept.mime, base64: concept.bytes.toString('base64') }]);
+  assert.deepEqual(body.asset.parts, ['body', 'door']);
+  for (const inputs of [[{ ...input, role: 'part', part: 'door' }], [input, input]]) {
+    await assert.rejects(provider.submit({ stage: 'model', asset: oven, inputs, idempotencyKey: 'rejected' }), /一张资产概念图/);
+  }
+  await assert.rejects(provider.submit({
+    stage: 'model', asset: oven, inputs: [{ ...input, part: 'door' }], idempotencyKey: 'part-not-allowed',
+  }), /完整资产/);
+  assert.equal(calls.length, 2);
 });
 
 test('gateway prevents invalid input, unexpected media URLs, empty success and mismatched IDs', async () => {
@@ -247,6 +253,7 @@ test('gateway prevents invalid input, unexpected media URLs, empty success and m
   );
   for (const response of [
     { id: 'another-id', status: 'waiting' },
+    { id: jobId, status: 'done', files: [{ mime: 'model/gltf-binary', part: 'door', url: 'files/door.glb' }] },
     { id: jobId, status: 'done', files: [] },
     { id: jobId, status: 'done', files: [{ mime: 'image/png', url: 'https://outside.test/x' }] },
   ]) {

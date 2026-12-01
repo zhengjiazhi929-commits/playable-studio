@@ -9,7 +9,7 @@ import { MediaJobs } from '../capabilities/models/media-jobs.mjs';
 import { ModelProductionAgent } from '../agents/model-3d/production.mjs';
 import { migrateLegacyModelReviews } from '../review/model-review.mjs';
 import { expand, runPlanningTask, resolveMatch } from '../workflows/production.mjs';
-import { reviewModel, replaceFailedAsset } from '../workflows/model-production.mjs';
+import { reviewModel, replaceFailedAsset, migrateWholeAssetTasks } from '../workflows/model-production.mjs';
 import { takeOverModel } from '../workflows/model-takeover.mjs';
 import { configuredEngineUrl, selectProjectEngine } from '../capabilities/mcp/client/project-engine.mjs';
 import { recordSceneProgress } from '../agents/level-design/progress.mjs';
@@ -48,7 +48,7 @@ export class Harness {
     this.integration = {
       get model() { return settings.resolve('planning').configured; },
       get embedding() { return Boolean(search.vectorAvailable ?? search.remote); },
-      get art() { return ['concept', 'segment', 'model'].every(stage => settings.resolve(stage).configured || Boolean(options.provider)); },
+      get art() { return ['concept', 'model'].every(stage => settings.resolve(stage).configured || Boolean(options.provider)); },
       engine: Boolean(env.STUDIO_ENGINE_MCP_URL || env.STUDIO_COCOS_MCP_URL || env.STUDIO_UNITY_MCP_URL),
     };
     this.modelAgent = new ModelProductionAgent(repository, this.env, this.mediaJobs, this.pollMs);
@@ -140,8 +140,12 @@ export class Harness {
     return p;
   }
   recover() {
-    for (const s of this.repo.list().filter((p) => ['running', 'attention', 'review'].includes(p.status)))
-      this.repo.change(s.id, (p) => {
+    for (const summary of this.repo.list()) {
+      const active = ['running', 'attention', 'review'].includes(summary.status);
+      this.repo.change(summary.id, (p) => {
+        for (const t of p.tasks) this.mediaJobs.restoreTask(p, t);
+        migrateWholeAssetTasks(p);
+        if (!active) return;
         if (p.tasks.some((t) => t.key === 'match')) {
           p.tasks = p.tasks.filter((t) => t.key !== 'match');
           if (done(getTask(p, 'parse'))) {
@@ -150,7 +154,6 @@ export class Harness {
         }
         if (done(getTask(p, 'parse'))) migrateLegacyModelReviews(p, this.repo);
         for (const t of p.tasks) {
-          this.mediaJobs.restoreTask(p, t);
           if (t.status === 'running') {
             t.status = 'queued';
             if (!pausedForTask(p, t)) log(p, 'resume', '已恢复中断的任务，沿用原请求标识。', t.key);
@@ -158,7 +161,8 @@ export class Harness {
         }
         finishPause(p);
         recompute(p);
-      });
+      }, p => Array.isArray(p.tasks) && (active || p.tasks.some(t => t.op === 'segment')));
+    }
     this.kick();
   }
 
@@ -198,7 +202,7 @@ export class Harness {
         for (const t of p.tasks) {
           // Queued chat calls can be waiting for a rendering slot. Reserve a
           // separate poll lane so existing renders can always finish and free it.
-          const poll = Boolean(t.requestKey || t.remote?.id) && ['concept', 'segment', 'model'].includes(t.op);
+          const poll = Boolean(t.requestKey || t.remote?.id) && ['concept', 'model'].includes(t.op);
           if (Array.from(this.active.values()).filter(run => run.poll === poll).length >= 4) continue;
           const k = s.id + '/' + t.key;
           if (this.active.has(k) || !canClaimTask(p, t)) continue;

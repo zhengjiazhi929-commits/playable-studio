@@ -6,6 +6,43 @@ import { join, resolve } from 'node:path';
 import { Repository } from '../../storage/database.mjs';
 import { cliSettings, createStudio } from '../../apps/api/server.mjs';
 
+import { migrateWholeAssetTasks } from '../../workflows/model-production.mjs';
+
+test('旧生产任务改用整图依赖，保留完成的模型，只暂停已提交的分件模型', () => {
+  const rows = [
+    { id: 'oven', parts: ['body','door'], status: 'waiting', requestKey: 'old.oven', remote: { id: 'old-multipart' } },
+    { id: 'lift', parts: ['body','door'], status: 'queued', requestKey: 'ambiguous-post' },
+    { id: 'cashier', parts: ['body','cap'], status: 'queued' },
+    { id: 'fridge', parts: ['body','door'], status: 'done', requestKey: 'completed' },
+    { id: 'counter', parts: ['body'], status: 'waiting', requestKey: 'old.counter', remote: { id: 'one-whole-concept' } },
+  ];
+  const assets = rows.map(({ id, parts }) => ({ id, parts }));
+  const ref = { id: 'artist-approved-glb', assetKey: 'fridge', kind: 'model' };
+  const project = { spec: { assets }, artifacts: [ref], tasks: rows.flatMap(({ id, parts, ...state }) => [
+    { key: 'concept:' + id, op: 'concept', assetKey: id, status: 'done' },
+    { key: 'segment:' + id, op: 'segment', assetKey: id, status: 'done' },
+    { key: 'model:' + id, op: 'model', assetKey: id, deps: ['segment:' + id], ...state },
+  ]) };
+  migrateWholeAssetTasks(project);
+  assert.ok(project.tasks.every(t => t.op !== 'segment'));
+  const model = id => project.tasks.find(t => t.key === 'model:' + id);
+  for (const { id } of assets) assert.deepEqual(model(id).deps, ['concept:' + id]);
+  for (const id of ['oven','lift']) {
+    assert.equal(model(id).status, 'blocked');
+    assert.equal(model(id).remote, null);
+    assert.equal(model(id).requestKey, null);
+    assert.equal(model(id).repairs, 1);
+  }
+  assert.equal(model('cashier').status, 'queued');
+  assert.equal(model('fridge').status, 'done');
+  assert.deepEqual(project.artifacts, [ref]);
+  assert.equal(model('counter').status, 'waiting');
+  assert.equal(model('counter').remote.id, 'one-whole-concept');
+  const migrated = structuredClone(project);
+  migrateWholeAssetTasks(project);
+  assert.deepEqual(project, migrated);
+});
+
 test('升级后可读取原项目，已有新目录数据库或显式设置时优先采用', async (t) => {
   const checkout = await mkdtemp(join(tmpdir(), 'game-production-upgrade-'));
   t.after(() => rm(checkout, { recursive: true, force: true }));

@@ -60,7 +60,7 @@ const provider = {
   concurrency: 4,
 };
 
-test('six independently persisted stage bindings preserve environment defaults and never return secrets', async (t) => {
+test('five independently persisted stage bindings preserve environment defaults and never return secrets', async (t) => {
   const f = await fixture(t);
   const initial = (await f.api()).data;
   assert.equal(initial.revision, 0);
@@ -68,7 +68,6 @@ test('six independently persisted stage bindings preserve environment defaults a
     'planning',
     'brief',
     'concept',
-    'segment',
     'model',
     'scene',
   ]);
@@ -83,7 +82,11 @@ test('six independently persisted stage bindings preserve environment defaults a
   assert.doesNotMatch(f.app.repo.modelSettings().state, /only-on-this-machine/);
   if (process.platform !== 'win32')
     assert.equal((await stat(f.env.STUDIO_MODEL_SETTINGS_KEY_FILE)).mode & 0o777, 0o600);
+  const legacy = JSON.parse(f.app.repo.modelSettings().state);
+  legacy.stages.segment = { providerId: 'team', model: 'obsolete-split' };
+  f.app.repo.putModelSettings(saved.data.revision, legacy);
   await f.open();
+  assert.equal(Object.hasOwn((await f.api()).data.stages, 'segment'), false);
   for (const stage of Object.keys(stages)) {
     assert.deepEqual(f.app.modelSettings.resolve(stage), {
       providerId: 'team',
@@ -95,12 +98,14 @@ test('six independently persisted stage bindings preserve environment defaults a
       model: 'model/' + stage,
     });
   }
-  const reverted = await f.api({ ...saved.data, stages: { ...stages, brief: null, concept: null } });
+  assert.equal((await f.api({ ...saved.data, stages: legacy.stages })).status, 400);
+  const reverted = await f.api({ ...saved.data, stages: { ...saved.data.stages, brief: null, concept: null } });
   assert.equal(reverted.status, 200);
+  assert.equal(Object.hasOwn(JSON.parse(f.app.repo.modelSettings().state).stages, 'segment'), false);
   assert.equal(f.app.modelSettings.resolve('brief').model, 'existing-text');
   assert.equal(f.app.modelSettings.resolve('concept').model, '');
   assert.equal(f.app.modelSettings.resolve('concept').apiKey, f.env.STUDIO_ART_KEY);
-  assert.equal(f.app.modelSettings.resolve('segment').apiKey, provider.apiKey);
+  assert.equal(f.app.modelSettings.resolve('model').apiKey, provider.apiKey);
   assert.equal((await f.api(saved.data)).status, 409);
 });
 

@@ -57,7 +57,7 @@ try {
   await page.locator('#viewer').waitFor({ state:'hidden' });
   const modelSettings = await (await page.request.get(origin + '/api/model-settings')).json();
   assert.equal(modelSettings.providers.length, 0);
-  assert.equal(Object.keys(modelSettings.stages).length, 6);
+  assert.deepEqual(Object.keys(modelSettings.stages).sort(), ['brief', 'concept', 'model', 'planning', 'scene']);
   await page.getByRole('button', { name: '填入示例需求' }).click();
   await page.getByRole('button', { name: '生成项目规格' }).click();
   await page.getByRole('heading', { name: '项目规格', exact: true }).waitFor();
@@ -91,6 +91,9 @@ try {
     .locator('#project-nav')
     .getByRole('link', { name: /3D 模型制作/ })
     .click();
+  const modelSteps = page.locator('#project-nav .nav-sub').getByRole('link');
+  await page.locator('#project-nav').getByRole('link', { name: '2D 概念图', exact: true }).waitFor();
+  assert.deepEqual(await modelSteps.allTextContents(), ['美术描述', '2D 概念图', '3D 模型', '引擎与材质', '美术验收']);
   await page.locator('#project-nav').getByRole('link', { name: '2D 概念图', exact: true }).click();
   if (captures) {
     const gallery = page.locator('.mw-gallery-image img');

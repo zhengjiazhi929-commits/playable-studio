@@ -4,37 +4,32 @@ import { askModel, chatRoute } from '../../capabilities/models/gateway.mjs';
 import { modelReviewPreview } from '../../capabilities/tools/model-production/review-preview.mjs';
 import { validateModel } from '../../capabilities/tools/model-production/tools.mjs';
 
-const stages = ['concept', 'segment', 'model'];
-const names = { concept: '概念图', segment: '组件拆分', model: '3D 模型' };
+const stages = ['concept', 'model'];
+const names = { concept: '概念图', model: '3D 模型' };
 const clarify = (message) => problem(422, message, 'REVISION_CLARIFICATION_REQUIRED');
 
 function checkInput(input) {
   if (typeof input.feedback !== 'string' || !input.feedback.trim() || input.feedback.length > 3000)
     throw problem(422, '请填写 1–3000 字的模型修改意见。');
   if (input.fromStage != null && !stages.includes(input.fromStage))
-    throw problem(422, '返修起点须为 concept、segment 或 model。');
-}
-
-function selectedStage(stage, asset) {
-  return stage === 'segment' && asset.parts.length === 1 ? 'model' : stage;
+    throw problem(422, '返修起点须为 concept 或 model。');
 }
 
 // Offline mode can follow an explicit instruction. A symptom such as “把手没了”
-// is not proof of whether the fault is in the drawing, the split, or the mesh.
-export function revisionStart(input, asset) {
+// is not proof of whether the fault is in the drawing or the mesh.
+export function revisionStart(input) {
   checkInput(input);
-  if (input.fromStage != null) return selectedStage(input.fromStage, asset);
+  if (input.fromStage != null) return input.fromStage;
   const clauses = input.feedback.split(/[，。；！？,;!?\n]/).filter(
     (clause) => !/不要|不用|不需|无需|别改|别重|没问题|没错/.test(clause),
   );
   const reply = input.feedback.trim().replace(/[。.!！]$/, '').toLowerCase();
   const stageReply = {
     concept: ['概念图', '2d 图片', '2d图片', '2d图', '原画'],
-    segment: ['组件拆分', '分件图', '拆件图', '拆分'],
     model: ['3d 模型', '3d模型', '模型'],
   };
   const named = stages.find((stage) => stageReply[stage].includes(reply));
-  if (named) return selectedStage(named, asset);
+  if (named) return named;
   // An artist can answer the clarification and describe the fix in the same message.
   const declared = new Set();
   for (const clause of clauses) {
@@ -43,11 +38,10 @@ export function revisionStart(input, asset) {
     if (stage) declared.add(stage);
   }
   if (declared.size > 1) throw clarify('请指定这次返修最先要修改的一个阶段。');
-  if (declared.size === 1) return selectedStage([...declared][0], asset);
-  const instruction = /重做|重画|重绘|重拆|修改|修正|修复|调整|重建|重新|优化|改成|换成|改为|换为/;
+  if (declared.size === 1) return [...declared][0];
+  const instruction = /重做|重画|重绘|修改|修正|修复|调整|重建|重新|优化|改成|换成|改为|换为/;
   const targets = {
     concept: /概念图|原画|2\s*d\s*图/i,
-    segment: /分件|拆件|切分|拆分|抠图|掩[码膜]|mask|segment/i,
     model: /模型|网格|面数|法线|转轴|枢轴|金属度|粗糙度|着色器|mesh|pivot|shader/i,
   };
   const hints = Object.keys(targets).filter((stage) => clauses.some((clause) =>
@@ -57,8 +51,8 @@ export function revisionStart(input, asset) {
     /(?:改成|换成|改为|换为)\s*(?:红|蓝|绿|黄|紫|白|黑|灰|橙|棕|粉|金|银)色/.test(clause)))
     return 'concept';
   if (hints.length !== 1)
-    throw clarify('本地模式无法看图判断返修起点。问题最早出现在哪一步：概念图、拆件图还是 3D 模型？');
-  return selectedStage(hints[0], asset);
+    throw clarify('本地模式无法看图判断返修起点。问题最早出现在哪一步：概念图还是 3D 模型？');
+  return hints[0];
 }
 
 // A technical repair can have its next generation queued while its failed
@@ -70,21 +64,17 @@ function finishedArtifacts(project, asset, stage) {
 }
 
 export function modelInputSnapshot(project, asset) {
-  const parts = new Map(finishedArtifacts(project, asset, 'segment').map((file) => [file.part, file.url]));
   return {
     briefUrl: finishedArtifacts(project, asset, 'brief').at(-1)?.url,
-    partUrls: Object.fromEntries(asset.parts.filter((part) => parts.has(part)).map((part) => [part, parts.get(part)])),
   };
 }
 
 export function diagnoseRevision(repo, project, asset, input, env) {
   checkInput(input);
   if (input.fromStage != null || project.mode !== 'connected') {
-    const stage = revisionStart(input, asset);
+    const stage = revisionStart(input);
     const source = input.fromStage != null ? 'artist' : 'local-instruction';
-    const reason = input.fromStage === 'segment' && stage === 'model'
-      ? '整体道具没有单独拆分步骤，从 3D 模型返工。'
-      : (source === 'artist' ? '按美术指定从' : '按本地反馈中的明确要求从') + names[stage] + '返工。';
+    const reason = (source === 'artist' ? '按美术指定从' : '按本地反馈中的明确要求从') + names[stage] + '返工。';
     return { stage, source, reason, evidence: [] };
   }
   if (!chatRoute(env, 'brief').configured)
@@ -106,11 +96,6 @@ async function diagnoseConnected(repo, project, asset, feedback, env) {
     id: 'brief', url: input.briefUrl, description: JSON.parse(repo.file(input.briefUrl).bytes).description,
   });
   if (conceptUrl) attach('concept', conceptUrl, repo.file(conceptUrl), '当前概念图');
-  for (const part of asset.parts) {
-    if (!Object.hasOwn(input.partUrls, part)) continue;
-    const url = input.partUrls[part];
-    attach('part:' + part, url, repo.file(url), '拆件图：' + part);
-  }
   if (modelUrl) {
     const bytes = repo.file(modelUrl).bytes;
     const validation = candidate?.validationUrl
@@ -124,12 +109,12 @@ async function diagnoseConnected(repo, project, asset, feedback, env) {
     if (preview) attach('model-preview', modelUrl, preview, preview.description);
     else unavailable.push('无法为该 GLB 生成可靠的多角度预览。');
   }
-  if (!images.length) throw clarify('尚无可比对的概念图、拆件图或模型预览。请说明要改的制作要求，或指定返工起点。');
+  if (!images.length) throw clarify('尚无可比对的概念图或模型预览。请说明要改的制作要求，或指定返工起点。');
   const answer = await askModel(env, 'art',
     '根据美术反馈、制作单和随附的本版产物逐项对照，找出问题最早出现的步骤。图片按 evidence 中 imageNumber 排列，从 1 开始。' +
     '若反馈是新的设计要求，说明这属于需求修改。几何预览的限制见 description，不把概念图或结构通过当成最终外观的证据。' +
-    '输出 {step,reason,evidence}，step 选 concept、segment 或 model，reason 说明观察到的差异，evidence 列出实际使用的证据 ID。' +
-    '概念图问题引用 concept，拆件问题对照 concept 与相关 part，模型问题对照相关上游图与 model-preview 或确有失败的 validation。' +
+    '输出 {step,reason,evidence}，step 选 concept 或 model，reason 说明观察到的差异，evidence 列出实际使用的证据 ID。' +
+    '概念图问题引用 concept，模型问题对照 concept 与 model-preview 或确有失败的 validation。' +
     '证据不足、意见含糊、需要未显示的纹理或角度、或者用户所指并非此资产时，返回 {step:"clarify",question:"一个具体的问题"}。',
     {
       asset: { name: asset.name, description: asset.description, requirements: asset.requirements, parts: asset.parts },
@@ -144,13 +129,9 @@ async function diagnoseConnected(repo, project, asset, feedback, env) {
       !Array.isArray(ids) || ids.some((id) => !evidence.has(id)))
     throw problem(502, '3D 返修判断缺少有效的步骤、理由或证据。', 'INVALID_MODEL_OUTPUT');
   const sawConcept = ids.includes('concept');
-  const sawPart = ids.some((id) => id.startsWith('part:'));
   const sawModel = ids.includes('model-preview') ||
     (ids.includes('validation') && evidence.get('validation')?.validation?.ok === false);
-  const upstreamAvailable = asset.parts.length > 1 ? sawPart : sawConcept;
-  const supported = answer.step === 'concept' ? sawConcept
-    : answer.step === 'segment' ? sawConcept && sawPart
-    : sawModel && upstreamAvailable;
+  const supported = sawConcept && (answer.step === 'concept' || sawModel);
   if (!supported)
     throw clarify('现有证据还不能定位问题最早出现在哪一步。请指出相关图或部件，或指定返工起点。');
   return {

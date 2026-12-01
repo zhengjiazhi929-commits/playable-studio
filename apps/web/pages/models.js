@@ -5,7 +5,6 @@ import { icon } from '../icons.js';
 const stages = {
   brief: '美术描述',
   concept: '2D 概念图',
-  segment: '组件拆分',
   model: '3D 模型',
   import: '引擎导入与材质',
   review: '美术验收',
@@ -33,8 +32,7 @@ const sessions = new Map();
 const assets = (p) => p.spec?.assets || [];
 const task = (p, a, stage) => (p.tasks || []).find((t) => t.key === stage + ':' + a.id);
 const files = (p, a, kind) => (p.artifacts || []).filter((f) => f.assetKey === a.id && f.kind === kind);
-const current = (p, a, kind, part) =>
-  files(p, a, kind).findLast((f) => !f.superseded && (!part || f.part === part));
+const current = (p, a, kind) => files(p, a, kind).findLast((f) => !f.superseded);
 const partsOf = (a) =>
   (a.parts || []).map((part) => (typeof part === 'string' ? part : part.name)).filter(Boolean);
 const commonPartLabels = new Map(
@@ -107,7 +105,7 @@ const sourceTag = (f) => (f.source === 'manual' ? '人工修改' : '生成版本
 
 function session(p) {
   if (!sessions.has(p.id))
-    sessions.set(p.id, { stage: 'brief', assetId: '', part: '', fileId: '', compare: false, filter: 'all' });
+    sessions.set(p.id, { stage: 'brief', assetId: '', fileId: '', compare: false, filter: 'all' });
   const s = sessions.get(p.id);
   const hash = typeof location === 'undefined' ? '' : location.hash;
   const segments = hash.slice(1).split('/').filter(Boolean);
@@ -120,9 +118,9 @@ function session(p) {
       } catch {
         s.assetId = '';
       }
-      Object.assign(s, { fileId: '', part: '', compare: false, filter: 'all' });
-    } else if (segments.length === 3) {
-      Object.assign(s, { stage: 'brief', assetId: '', fileId: '', part: '', compare: false, filter: 'all' });
+      Object.assign(s, { fileId: '', compare: false, filter: 'all' });
+    } else {
+      Object.assign(s, { stage: 'brief', assetId: '', fileId: '', compare: false, filter: 'all' });
     }
   }
   return s;
@@ -319,9 +317,8 @@ function overview(p, s) {
     {
       brief: '统一查看本批模型的制作要求与描述进度。',
       concept: '打开模型图片，查看生成依据、修改外观或比较历史版本。',
-      segment: '查看每款模型的组件图和独立分件要求。',
       model: '查看建模进度、预览 GLB 或上传 Blender 手改模型。',
-      import: '查看模型文件的材质与分件校验，以及目标引擎的场景回执。',
+      import: '查看模型文件的材质与节点校验，以及目标引擎的场景回执。',
       review: '核对候选模型外观，采用或提交返工意见。',
     }[s.stage] +
     '</p></div></div>' +
@@ -455,7 +452,7 @@ function briefPanel(p, a) {
       (f ? 'data-mw-brief="' + safe(f.url) + '"' : '') +
       '>' +
       html(f ? '读取描述…' : a.description || '等待生成美术描述。') +
-      '</p><h4>独立组件</h4>' +
+      '</p><h4>模型节点要求</h4>' +
       partTags(a) +
       (f ? '<div class="mw-tools">' + action('edit-brief', '修改美术描述') + '</div>' : '') +
       '</div></div>',
@@ -471,53 +468,26 @@ function partTags(a) {
   );
 }
 function imagePanel(p, a, s) {
-  const segmented = s.stage === 'segment',
-    parts = partsOf(a);
-  if (segmented && parts.length <= 1)
-    return card('组件拆分', tag('skipped', '整体制作'), empty('此道具使用整体模型，建模直接使用概念图。'));
-  const part = segmented && (parts.includes(s.part) ? s.part : parts[0]);
-  const list = files(p, a, s.stage).filter((f) => !part || f.part === part);
-  const active = current(p, a, s.stage, part);
+  const list = files(p, a, 'concept');
+  const active = current(p, a, 'concept');
   const selected = list.find((f) => f.id === s.fileId) || active || list.at(-1);
   const other = active && active.id !== selected?.id ? active : list.findLast((f) => f.id !== selected?.id);
   const comparable = selected && other;
-  const tabs = segmented
-    ? '<div class="mw-parts">' +
-      parts
-        .map((key) => {
-          const f = current(p, a, 'segment', key);
-          return (
-            '<button type="button" data-mw-part="' +
-            html(key) +
-            '" aria-pressed="' +
-            (part === key) +
-            '">' +
-            (f ? img(f.url, '') : '') +
-            html(partLabel(key, a)) +
-            '</button>'
-          );
-        })
-        .join('') +
-      '</div>'
-    : '';
-  const title = segmented ? '组件图 · ' + partLabel(part, a) : '2D 概念图';
   function figure(file) {
     return (
       '<figure class="mw-art"><span class="mw-version">v' +
       (list.indexOf(file) + 1) +
       (file.id === active?.id ? ' · 当前采用' : ' · 历史版本') +
       '</span>' +
-      img(file.url, a.name + ' · ' + title) +
+      img(file.url, a.name + ' · 2D 概念图') +
       '</figure>'
     );
   }
-  const brief = current(p, a, 'brief'),
-    source = segmented ? current(p, a, 'concept') : null;
+  const brief = current(p, a, 'brief');
   return card(
-    title,
+    '2D 概念图',
     comparable ? action('compare', s.compare ? '单图查看' : '并排对比') : meta(list.length + ' 个版本'),
-    tabs +
-      (selected
+    (selected
         ? '<div class="' +
           (s.compare && comparable ? 'mw-compare' : 'mw-canvas-split') +
           '">' +
@@ -525,13 +495,12 @@ function imagePanel(p, a, s) {
             ? figure(other) + figure(selected)
             : figure(selected) +
               '<aside class="mw-side"><h4>生成依据</h4>' +
-              (source ? img(source.url, '来源概念图', 'mw-source-image') + '<p>来源概念图</p>' : '') +
               (brief ? '<p data-mw-brief="' + safe(brief.url) + '">读取美术描述…</p>' : '') +
-              '<h4>制作组件</h4>' +
+              '<h4>模型结构要求</h4>' +
               partTags(a) +
               '</aside>') +
           '</div>'
-        : empty(segmented ? '此组件的图片尚未返回。' : '当前还没有可查看的概念图。')) +
+        : empty('当前还没有可查看的概念图。')) +
       (list.length
         ? '<div class="mw-history"><strong>版本记录</strong>' +
           list
@@ -556,7 +525,7 @@ function imagePanel(p, a, s) {
         ? '<footer class="mw-footer">' +
           download(
             selected.url,
-            a.name + (part ? '-' + part : '') + '-v' + (list.indexOf(selected) + 1),
+            a.name + '-v' + (list.indexOf(selected) + 1),
             '下载原图',
           ) +
           (active && selected.id === active.id
@@ -598,10 +567,8 @@ function modelPanel(p, a, s) {
     src = modelSource(p, a);
   const selected = list.find((f) => f.id === s.fileId) || list.findLast((f) => f.url === src);
   const fileUrl = selected?.url || src;
-  const inputs = (selected?.inputArtifactIds || [])
-    .map((key) => p.artifacts.find((f) => f.id === key))
-    .filter(Boolean);
-  const images = inputs.filter((f) => ['concept', 'segment'].includes(f.kind));
+  const sourceIds = selected?.inputArtifactIds || [];
+  const concept = files(p, a, 'concept').find(f => sourceIds.includes(f.id));
   const version = selected ? list.indexOf(selected) + 1 : a.modelCandidate?.version;
   return (
     card(
@@ -611,19 +578,10 @@ function modelPanel(p, a, s) {
         ? '<div class="mw-canvas-split">' +
           modelCanvas(fileUrl) +
           '<aside class="mw-side"><h4>建模输入</h4>' +
-          (images.length
-            ? images
-                .map(
-                  (f) =>
-                    '<figure>' +
-                    img(f.url, partLabel(f.part, a) || '概念图', 'mw-source-image') +
-                    '<figcaption>' +
-                    html(partLabel(f.part, a) || '概念图') +
-                    '</figcaption></figure>',
-                )
-                .join('')
-            : '<p>此版本未记录来源图。</p>') +
-          '<h4>规格分件</h4>' +
+          (concept
+            ? '<figure>' + img(concept.url, a.name + '完整概念图', 'mw-source-image') + '<figcaption>完整概念图</figcaption></figure>'
+            : '<p>此版本未记录完整概念图。</p>') +
+          '<h4>模型节点要求</h4>' +
           partTags(a) +
           '</aside></div>'
         : empty(assetStatusNote(p, a, 'model') || '等待模型文件。')) +
@@ -652,7 +610,7 @@ function modelPanel(p, a, s) {
       ? card(
           '用 Blender 修改',
           meta('GLB'),
-          '<div class="mw-pad"><p>下载模型后可在 Blender 中调整网格、材质或转轴。上传时会核对模型结构和所需分件。</p><div class="mw-tools">' +
+          '<div class="mw-pad"><p>下载模型后可在 Blender 中调整网格、材质或转轴。上传时会核对模型结构和所需节点。</p><div class="mw-tools">' +
             download(fileUrl, a.name + (version ? '-v' + version : '') + '.glb', '下载 GLB') +
             (src || canReplace(p, a) ? action('upload-model', '上传并采用手改 GLB', true) : '') +
             '</div></div>',
@@ -710,7 +668,7 @@ function validationPanel(p, a) {
       src ? download(src, a.name + '-validation.json', '下载校验报告') : meta('等待校验'),
       src
         ? '<div class="mw-pad" data-mw-report="' + safe(src) + '">正在读取校验报告…</div>'
-        : empty(task(p, a, 'import')?.error || '模型通过 GLB 检查后显示分件、材质和可渲染网格记录。'),
+        : empty(task(p, a, 'import')?.error || '模型通过 GLB 检查后显示节点、材质和可渲染网格记录。'),
     ) +
     (glb && src
       ? card(
@@ -742,7 +700,7 @@ function validationBody(report, a) {
       .join('') +
     '</dl>' +
     ((e.parts || []).length
-      ? '<h4>独立分件</h4><div class="mw-scroll"><table class="mw-table"><thead><tr><th>规格要求</th><th>模型节点</th><th>节点索引</th></tr></thead><tbody>' +
+      ? '<h4>独立节点</h4><div class="mw-scroll"><table class="mw-table"><thead><tr><th>规格要求</th><th>模型节点</th><th>节点索引</th></tr></thead><tbody>' +
         e.parts
           .map(
             (row) =>
@@ -774,7 +732,7 @@ function reviewPanel(p, a) {
           modelCanvas(src) +
           '<aside class="mw-side"><h4>验收依据</h4>' +
           (c?.conceptUrl ? img(c.conceptUrl, '候选模型对应的概念图', 'mw-source-image') : '') +
-          '<p>对照原图检查颜色、材质表现及独立分件。</p>' +
+          '<p>对照原图检查颜色、材质表现及独立节点。</p>' +
           partTags(a) +
           (c?.version ? '<p>候选版本 v' + html(c.version) + '</p>' : '') +
           '</aside></div>'
@@ -827,7 +785,6 @@ function content(p, s) {
   const panel = {
     brief: briefPanel,
     concept: imagePanel,
-    segment: imagePanel,
     model: modelPanel,
     import: validationPanel,
     review: reviewPanel,
@@ -974,7 +931,7 @@ function mergeState(s, incoming) {
   if (!incoming || typeof incoming !== 'object') return;
   if (Object.hasOwn(stages, incoming.stage)) s.stage = incoming.stage;
   if (typeof incoming.assetId === 'string') s.assetId = incoming.assetId;
-  for (const key of ['part', 'fileId', 'filter'])
+  for (const key of ['fileId', 'filter'])
     if (typeof incoming[key] === 'string') s[key] = incoming[key];
   if (typeof incoming.compare === 'boolean') s.compare = incoming.compare;
 }
@@ -1070,7 +1027,7 @@ export function wireModels(initial, refresh, state = {}) {
     showFiles();
   }
   function navigate(stage, assetId = '') {
-    Object.assign(s, { stage, assetId, part: '', fileId: '', compare: false, filter: 'all' });
+    Object.assign(s, { stage, assetId, fileId: '', compare: false, filter: 'all' });
     setRoute(s, live);
     render();
   }
@@ -1151,11 +1108,8 @@ export function wireModels(initial, refresh, state = {}) {
       });
   }
   function editImage(a, restore = false) {
-    const stage = s.stage,
-      part = stage === 'segment' ? s.part || partsOf(a)[0] : '';
-    const f = current(live, a, stage, part);
-    const previous =
-      restore && files(live, a, stage).find((row) => row.id === s.fileId && (!part || row.part === part));
+    const f = current(live, a, 'concept');
+    const previous = restore && files(live, a, 'concept').find(row => row.id === s.fileId);
     if (!f || (restore && !previous)) return;
     const title = restore ? '采用历史图' : '上传手改图';
     showForm(
@@ -1164,7 +1118,7 @@ export function wireModels(initial, refresh, state = {}) {
         ? img(previous.url, '选中的历史图', 'mw-dialog-preview')
         : '<label>手改图片<input type="file" name="image" accept="image/png,image/jpeg,image/webp" required></label>') +
         '<p>' +
-        html(a.name + (part ? ' · ' + partLabel(part, a) : ' · 概念图')) +
+        html(a.name + ' · 概念图') +
         '。采用后保存为新版本，后续任务从这里继续。</p>',
       '采用图片并继续',
       async (form) => {
@@ -1179,9 +1133,8 @@ export function wireModels(initial, refresh, state = {}) {
           image = await readFile(file);
         }
         const next = await takeOver(selectedAsset(), 'adopt', {
-          stage,
+          stage: 'concept',
           baseArtifactId: f.id,
-          ...(part ? { part } : {}),
           image,
         });
         Object.assign(s, { fileId: '', compare: false });
@@ -1192,11 +1145,9 @@ export function wireModels(initial, refresh, state = {}) {
   }
   function requestRevision(a, fixedStage) {
     const review = !fixedStage && a.modelCandidate?.status === 'pending' && !a.productionPaused;
-    const multi = partsOf(a).length > 1;
     const options = [
       ['', '由 Agent 判断'],
       ['concept', '2D 概念图'],
-      ...(multi ? [['segment', '组件拆分']] : []),
       ['model', '3D 模型'],
     ];
     const scope = fixedStage
@@ -1239,7 +1190,7 @@ export function wireModels(initial, refresh, state = {}) {
       '上传并采用手改 GLB',
       '<p>' +
         html(a.name) +
-        ' · 分件要求：' +
+        ' · 节点要求：' +
         html(partSummary(a)) +
         '。模型通过结构校验后，将作为美术采用版本交给地编。</p>' +
         '<label>模型来源<select name="source"><option value="file">上传本地 GLB</option><option value="catalog">选择已上传的目录版本</option></select></label>' +
@@ -1319,10 +1270,6 @@ export function wireModels(initial, refresh, state = {}) {
     if ('mwBack' in d) return navigate(s.stage);
     if (d.mwFilter) {
       s.filter = d.mwFilter;
-      return render();
-    }
-    if (d.mwPart) {
-      Object.assign(s, { part: d.mwPart, fileId: '', compare: false });
       return render();
     }
     if (d.mwFile) {
