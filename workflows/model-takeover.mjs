@@ -88,6 +88,10 @@ function reopen(project, asset, from, startAtStage, feedback = '') {
   project.status = 'running';
 }
 
+export function reopenModelAfterConcept(project, asset) {
+  reopen(project, asset, 'concept', false);
+}
+
 function adopt(repo, project, asset, input) {
   const { target, base } = validateBase(project, asset, input);
   let file, card, validation;

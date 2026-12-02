@@ -1,8 +1,9 @@
 import { hasMediaSignature } from './media-format.mjs';
+import { MAX_MODEL_INPUT_IMAGES, MODEL_VIEW_LABELS } from '../../../shared/model-views.js';
 
 /**
  * Generic company media gateway contract (not a vendor SDK).
- * POST <baseUrl>/jobs receives {stage, model?, asset, instructions?, inputs:[{role,mime,base64}]}.
+ * POST <baseUrl>/jobs receives {stage, model?, asset, instructions?, inputs:[{role,mime,base64,view?}]}.
  * Idempotency-Key is persisted by the caller across resumptions; servers must honour it.
  * GET <baseUrl>/jobs/<id> resumes a job without submitting again.
  * Both endpoints return {id,status:"waiting"|"done"|"failed",error?,files?:[{mime,base64|url}]}.
@@ -65,7 +66,25 @@ function normalizeMedia(file, bytes) {
   return { bytes, mime: file.mime, ext: formats.get(file.mime) };
 }
 
-export function createArtProvider({ baseUrl, apiKey = '', fetchImpl = fetch, timeoutMs = 30000 } = {}) {
+export function validateModelViews(inputs, maxInputImages = 1) {
+  if (inputs.length > maxInputImages)
+    throw new MediaGatewayError(maxInputImages === 1
+      ? '当前 3D 模型仅支持一张资产概念图。请采用单图或更换支持多视角的模型。'
+      : '当前 3D 模型最多支持 ' + maxInputImages + ' 张输入图，请减少视图或更换模型。');
+  const directions = new Set();
+  for (const [index, input] of inputs.entries()) {
+    if (input?.role !== 'concept' || input.part !== undefined)
+      throw new MediaGatewayError('3D 建模需要完整资产的概念图。');
+    if (inputs.length === 1 && input.view === undefined) continue;
+    const view = input.view;
+    if (typeof view !== 'string' || !Object.hasOwn(MODEL_VIEW_LABELS, view) ||
+        (view === 'unknown' && index !== 0) || directions.has(view))
+      throw new MediaGatewayError('每张视角图需指定不同的拍摄方向，主图可以使用“角度未指定”。');
+    directions.add(view);
+  }
+}
+
+export function createArtProvider({ baseUrl, apiKey = '', fetchImpl = fetch, timeoutMs = 30000, maxInputImages = 1 } = {}) {
   let service;
   try {
     service = new URL(baseUrl);
@@ -83,6 +102,8 @@ export function createArtProvider({ baseUrl, apiKey = '', fetchImpl = fetch, tim
   if (typeof apiKey !== 'string' || /[\r\n]/.test(apiKey))
     throw new MediaGatewayError('媒体服务密钥格式错误。');
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) throw new MediaGatewayError('媒体服务超时参数无效。');
+  if (!Number.isSafeInteger(maxInputImages) || maxInputImages < 1 || maxInputImages > MAX_MODEL_INPUT_IMAGES)
+    throw new MediaGatewayError('媒体服务的图生 3D 输入图上限无效。');
   const base = service.href.replace(/\/+$/, ''),
     auth = apiKey ? { authorization: 'Bearer ' + apiKey } : {};
 
@@ -193,12 +214,12 @@ export function createArtProvider({ baseUrl, apiKey = '', fetchImpl = fetch, tim
         !Array.isArray(inputs) ||
         !inputs.length ||
         inputs.length > 64 ||
-        (stage === 'model' && inputs.length !== 1) ||
         !inputs.some((f) => stages.get(stage).includes(f?.role))
       )
-        throw new MediaGatewayError('概念图任务需要风格参考图，3D 模型任务需要一张资产概念图。');
+        throw new MediaGatewayError('概念图任务需要风格参考图，3D 模型任务需要至少一张资产概念图。');
       if (inputs.some(input => input?.part !== undefined))
         throw new MediaGatewayError('媒体任务需要完整资产的图像。');
+      if (stage === 'model') validateModelViews(inputs, maxInputImages);
       let total = 0;
       const list = inputs.map((input) => {
         if (
@@ -215,6 +236,7 @@ export function createArtProvider({ baseUrl, apiKey = '', fetchImpl = fetch, tim
         normalizeMedia(input, content);
         return {
           role: input.role,
+          ...(stage === 'model' && inputs.length > 1 && { view: input.view }),
           mime: input.mime,
           base64: content.toString('base64'),
         };

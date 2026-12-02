@@ -54,6 +54,7 @@ export class AssetEmbeddings {
     });
   }
   get localProvider() {
+    if (this.env.STUDIO_EMBEDDING_MODE === 'keywords') return null;
     if (bgeInstalled(this.env)) return 'bge';
     return process.platform === 'darwin' ? 'apple' : null;
   }

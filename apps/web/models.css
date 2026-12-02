@@ -865,3 +865,27 @@
 .scene-asset-images { grid-template-columns: repeat(auto-fit,minmax(min(100%,125px),1fr)); padding: 0; }
 .scene-asset-images img { height: 145px; }
 .scene-breakdown-images figcaption,.scene-asset-images figcaption { margin-top: .5rem; color: var(--mw-muted); }
+
+.mw-views-body, .mw-view-slot { display: grid; gap: 10px; }
+.mw-view-grid {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr));
+}
+.mw-view-slot {
+  padding: 12px;
+  min-width: 0;
+  border: 1px solid var(--mw-line);
+  border-radius: 6px;
+  align-content: start;
+}
+.mw-view-slot small { color: var(--mw-muted); }
+.mw-view-slot img { display: block; height: 110px; object-fit: contain; }
+.mw-dialog label.mw-pick-view {
+  display: grid;
+  grid-template-columns: auto 82px 1fr;
+  align-items: center;
+  gap: 12px;
+}
+.mw-pick-view input { width: auto; }
+.mw-pick-view img { width: 82px; height: 66px; object-fit: contain; }

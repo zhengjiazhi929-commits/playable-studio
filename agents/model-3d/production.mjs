@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import { currentModelFeedback } from '../../assets/model-feedback.mjs';
 import { measuredGeometry } from '../../workflows/asset-cards.mjs';
+import { saveGeneratedView, selectedModelViews } from '../../workflows/concept-views.mjs';
+import { MODEL_VIEW_LABELS } from '../../shared/model-views.js';
 import { stageModelReview } from '../../review/model-review.mjs';
 import { inspectCharacterRig } from '../../capabilities/tools/model-production/character-rig.mjs';
 import { isCharacterAsset, saveRigReport } from '../../review/character-rig.mjs';
@@ -91,7 +93,7 @@ export class ModelProductionAgent {
     const decision = await askModel(
       env,
       'art',
-      '根据校验结果选择 model（按概念图重新生成整件模型）或 human（交给美术）。reason 说明理由。需要的独立节点在同一 GLB 内实现。',
+      '根据校验结果选择 model（按已确认的概念图与视角重新生成整件模型）或 human（交给美术）。reason 说明理由。需要的独立节点在同一 GLB 内实现。',
       { issues, asset: assetRow(p, t), attempt: outputs.length },
     );
     if (decision.step !== 'model') throw problem(422, '模型需要美术处理：' + reason);
@@ -114,24 +116,43 @@ export class ModelProductionAgent {
     const a = assetRow(p, t),
       repo = this.repo,
       key = a.id;
-    const briefFile = lastFile(p, 'brief', key);
+    const isModel = t.op === 'model';
+    const pinned = isModel && lease?.key && t.modelInput?.requestKey === lease.key ? t.modelInput : null;
+    const briefFile = pinned ? p.artifacts.find(f => f.id === pinned.briefId) : lastFile(p, 'brief', key);
     if (!briefFile) throw problem(409, '缺少当前采用的美术描述。');
     const concept = lastFile(p, 'concept', key);
-    if (t.op === 'model' && !concept) throw problem(409, '缺少当前采用的概念图。');
-    const inputArtifactIds = t.op === 'model' ? [briefFile.id, concept.id] : [briefFile.id];
+    if ((isModel && !pinned && !concept) || (t.viewAngle && concept?.id !== t.baseConceptId))
+      throw problem(409, '主概念图已变更，请基于当前版本重新确认。');
+    let views = [];
+    if (isModel) {
+      views = pinned ? pinned.views : selectedModelViews(p, a, concept);
+      // The provider may return after a restart. Reuse the exact image order,
+      // angle labels and brief that belonged to this submission.
+      if (lease?.key && !pinned) {
+        const saved = change((_, job) => {
+          job.modelInput = { requestKey: lease.key, briefId: briefFile.id, views };
+        });
+        if (!saved) return;
+      }
+    }
+    const inputViews = views.map(({artifactId, view}) => ({artifactId, view}));
+    const inputArtifactIds = [briefFile.id, ...views.map(v => v.artifactId)];
     const outputs = (s, j, files) => {
       for (const f of files) {
         if (!f?.bytes?.length) throw problem(502, '生成服务没有返回可存储的文件。');
         const url = repo.saveFile(f.bytes, f.mime);
-        addArtifact(s, j, t.op, url, a.name + ' · ' + labels[t.op], {
-          inputArtifactIds,
-          reviewRound: j.reviewRound || 1,
-          ...(t.op === 'model' ? { generation: j.repairs + 1 } : {}),
-        });
+        if (t.viewAngle) saveGeneratedView(s, j, url);
+        else {
+          addArtifact(s, j, t.op, url, a.name + ' · ' + labels[t.op], {
+            inputArtifactIds, reviewRound: j.reviewRound || 1,
+            ...(isModel ? { generation: j.repairs + 1, inputViews } : {}),
+          });
+        }
       }
       finishTask(s, j);
     };
     if (p.mode === 'local') {
+      if (t.viewAngle) throw problem(409, '本地演示可上传视角图，自动补画需要在接入生图服务的项目中执行。');
       let files;
       if (t.op === 'concept') files = [makeConcept(a, repo.file(p.references[0].url))];
       else files = [{ bytes: makeModel(a), mime: 'model/gltf-binary' }];
@@ -141,16 +162,25 @@ export class ModelProductionAgent {
       throw problem(409, '已达到本轮等待上限，保留原服务任务 ID。');
     const result = await this.mediaJobs.dispatch(p, t, lease, change, () => {
       const source = (url, role) => ({ url, role });
-      const inputs = t.op === 'concept'
-        ? p.references.map((r) => source(r.url, 'reference'))
-        : [source(concept.url, 'concept')];
+      let inputs;
+      if (isModel) inputs = views.map(({url, view}) => ({
+        url, role: 'concept', ...(views.length > 1 && {view}),
+      }));
+      else if (t.viewAngle) inputs = [source(concept.url, 'reference')];
+      else inputs = p.references.map((r) => source(r.url, 'reference'));
       const brief = JSON.parse(repo.file(briefFile.url).bytes);
       const recent = currentModelFeedback(a).slice(-4);
-      const instructions = recent.map(r => (r.version ? '修改候选 v' + r.version : '制作中修改') + '：' + r.feedback);
-      if (t.artistFeedback && !recent.some((r) => r.feedback === t.artistFeedback))
+      const instructions = [];
+      if (t.viewAngle) {
+        instructions.push('以第一张图为定稿主图，绘制同一完整资产的' + MODEL_VIEW_LABELS[t.viewAngle] +
+          '视图。仅改变观察角度，保持造型、部件数量、比例、材质、颜色与角色姿势一致。输出一张独立图片。');
+      } else {
+        for (const r of recent) instructions.push((r.version ? '修改候选 v' + r.version : '制作中修改') + '：' + r.feedback);
+      }
+      if (t.artistFeedback && (t.viewAngle || !recent.some((r) => r.feedback === t.artistFeedback)))
         instructions.push(t.artistFeedback);
       const previousConcept = t.revisionBaseUrl || a.modelCandidate?.conceptUrl || concept?.url;
-      if (t.op === 'concept' && t.artistFeedback && previousConcept)
+      if (t.op === 'concept' && !t.viewAngle && t.artistFeedback && previousConcept)
         inputs.push(source(previousConcept, 'concept'));
       return {
         stage: t.op,
@@ -187,9 +217,9 @@ export class ModelProductionAgent {
     if (result.files.some(f => f.part !== undefined))
       throw problem(422, '供应商需返回完整资产的产物。');
     if (
-      t.op === 'model'
+      isModel
         ? result.files.length !== 1 || result.files[0].mime !== 'model/gltf-binary'
-        : result.files.some((f) => !f.mime.startsWith('image/'))
+        : (t.viewAngle && result.files.length !== 1) || result.files.some((f) => !f.mime.startsWith('image/'))
     )
       throw problem(422, '供应商产物类型与当前阶段不符。');
     return (s, j) => outputs(s, j, result.files);

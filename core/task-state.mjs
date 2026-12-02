@@ -35,6 +35,7 @@ export const lastFile = (p, kind, key) => artifactsFor(p, kind, key).at(-1);
 // The project-wide final check depends on every model; grayboxing and the
 // other assets can still advance while one artist is taking over.
 function assetPaused(p, t) {
+  if (t.viewAngle) return false;
   if (t.op === 'check') return p.spec.assets.some((asset) => asset.productionPaused);
   return Boolean(t.assetKey && assetRow(p, t)?.productionPaused);
 }
@@ -51,9 +52,23 @@ export function pendingSceneFeedback(p) {
   return (p.sceneFeedback || []).filter(row => row.target === 'scene' && row.status !== 'applied');
 }
 
+function waitingForModelViews(p, asset) {
+  const set = asset?.conceptViews;
+  return asset?.match?.status === 'new' && set && set.status !== 'automatic' && (set.status !== 'confirmed' ||
+    set.baseArtifactId !== lastFile(p, 'concept', asset.id)?.id);
+}
+
+export function activeView(p, t) {
+  const asset = assetRow(p, t);
+  return asset && asset.match?.status !== 'reuse' && asset.conceptViews?.status === 'editing' &&
+    asset.conceptViews.baseArtifactId === t.baseConceptId && lastFile(p, 'concept', asset.id)?.id === t.baseConceptId;
+}
+
 export function canClaimTask(p, t) {
   if (!t || !['queued', 'waiting'].includes(t.status) || pausedForTask(p, t) ||
       !t.deps.every(key => done(getTask(p, key)))) return false;
+  if (t.viewAngle) return activeView(p, t);
+  if (t.op === 'model' && waitingForModelViews(p, assetRow(p, t))) return false;
   if (t.role !== 'scene') return true;
   if (hasSceneClaim(p)) return false;
   const unconfirmed = getTask(p, p.pendingSceneEdit?.taskKey);
@@ -70,6 +85,7 @@ export function canClaimTask(p, t) {
 
 export function ownsClaim(p, snapshot, task) {
   const current = getTask(p, task.key);
+  if (task.viewAngle) return current?.status === 'running' && current.attempt === task.attempt && activeView(p, current);
   // A scene pause waits for the already claimed batch to finish. Asset takeover
   // still fences late model and placement callbacks against the asset revision.
   return current?.status === 'running' && current.attempt === task.attempt &&
@@ -79,7 +95,7 @@ export function ownsClaim(p, snapshot, task) {
 
 export function recompute(p) {
   if (['complete', 'draft'].includes(p.status)) return;
-  const paused = p.sceneControl?.paused || p.spec.assets.some((asset) => asset.productionPaused);
+  const paused = p.sceneControl?.paused || p.spec.assets.some(asset => asset.productionPaused || waitingForModelViews(p, asset));
   const feedback = pendingSceneFeedback(p);
   if (!paused && !feedback.length && done(getTask(p, 'check'))) {
     p.status = 'review';
@@ -96,6 +112,14 @@ export function recompute(p) {
 export function addArtifact(p, t, kind, url, label, extra = {}) {
   const id = t.key + '-' + kind + '-' + p.artifacts.length;
   p.artifacts.push({ id, kind, url, label, assetKey: t.assetKey, ...extra });
+  if (kind === 'concept') {
+    for (const view of p.tasks) {
+      if (view.assetKey === t.assetKey && view.viewAngle && !done(view)) {
+        view.status = 'skipped';
+        view.finishedAt = now();
+      }
+    }
+  }
 }
 
 export function finishTask(p, t, apply) {

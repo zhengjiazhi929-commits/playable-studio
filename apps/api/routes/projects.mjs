@@ -7,6 +7,7 @@ import { exportScene } from '../../../capabilities/tools/scene/tools.mjs';
 import { body, json, send } from '../http.mjs';
 import { observeSceneWork, recordSceneProgress } from '../../../agents/level-design/progress.mjs';
 import { editSceneFloors } from '../../../workflows/scene-floors.mjs';
+import { editConceptViews } from '../../../workflows/concept-views.mjs';
 import { editConceptProposal } from '../../../workflows/concept-proposals.mjs';
 import { saveSceneDraft } from '../../../workflows/scene-drafts.mjs';
 import { saveSceneBreakdown } from '../../../workflows/scene-breakdowns.mjs';
@@ -92,6 +93,13 @@ export async function projectRoute(req, res, path, { repo, harness, env }) {
             return json(res, await harness.replaceFailedAsset(id, input));
           case 'model-production':
             return json(res, await harness.takeOverModel(id, input));
+          case 'concept-views': {
+            const project = editConceptViews(harness, id, input);
+            harness.releaseAssetRuns(id, input.assetKey, active =>
+              project.tasks.find(job => job.key === active.key)?.status !== 'running');
+            harness.kick();
+            return json(res, project);
+          }
           case 'concept-proposal':
             return json(res, editConceptProposal(repo, id, input));
           case 'scene-drafts':

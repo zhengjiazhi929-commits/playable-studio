@@ -3,7 +3,7 @@ import { checkCandidate, matchAsset } from '../agents/planning/decide-reuse.mjs'
 import { getAssetVersion } from '../assets/catalog.mjs';
 import { problem } from '../core/errors.mjs';
 import { log } from '../core/events.mjs';
-import { assetRow, completeWith, finishTask, getTask, recompute, task } from '../core/task-state.mjs';
+import { assetRow, completeWith, finishTask, getTask, lastFile, recompute, task } from '../core/task-state.mjs';
 import { addModelTasks } from './model-production.mjs';
 
 // Reconcile the graph after parsing and after each individual decision. A pending
@@ -14,6 +14,10 @@ export function expand(p) {
     let current = getTask(p, key);
     if (!current) {
       current = task(op, deps, asset);
+      // Artists can already have prepared model inputs while the project was
+      // still a draft. Use the selected design when its production graph opens.
+      if (asset?.conceptViews?.baseArtifactId && ['brief', 'concept'].includes(op) && lastFile(p, op, asset.id))
+        Object.assign(current, { status: 'done', finishedAt: p.updatedAt });
       p.tasks.push(current);
     } else current.deps = deps;
     return current;

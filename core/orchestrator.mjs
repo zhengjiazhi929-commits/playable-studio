@@ -32,6 +32,7 @@ const styleSkill = readFileSync(
 export class Harness {
   constructor(repository, env = process.env, options = {}) {
     this.repo = repository;
+    this.styleSkill = options.styleSkill ?? styleSkill;
     this.modelSettings = options.modelSettings || new ModelSettings(repository, env);
     this.capacity = new ProviderCapacity(() => this.kick());
     this.modelAbort = new AbortController();
@@ -100,7 +101,7 @@ export class Harness {
       sceneControl: { state: 'running', paused: false, revision: 0 },
       sceneFeedback: [],
       styleVersion,
-      styleRules: styleSkill + '\n' + String(input.styleRules || '').slice(0, 3000),
+      styleRules: this.styleSkill + '\n' + String(input.styleRules || '').slice(0, 3000),
       status: 'draft',
       createdAt: now(),
       updatedAt: now(),
@@ -123,7 +124,7 @@ export class Harness {
         throw problem(409, '请在「服务连接 → 模型设置」为「需求解析与项目规划」配置模型网关。');
       if (this.workbench.planning.has(id)) throw problem(409, '规格正在整理，请等待规划完成。');
       if (p.plannedAt && !p.spec.assets.length) throw problem(422, '开始制作前，请先在资产清单中添加至少一款模型。');
-      p.tasks = [task('parse'), ...p.tasks.filter(t => t.op === 'feedback')];
+      p.tasks = [task('parse'), ...p.tasks.filter(t => t.op === 'feedback' || t.viewAngle)];
       p.status = 'running';
       if (p.plannedAt) {
         Object.assign(p.tasks[0], { status: 'done', finishedAt: p.plannedAt });
@@ -145,7 +146,12 @@ export class Harness {
       this.repo.change(summary.id, (p) => {
         for (const t of p.tasks) this.mediaJobs.restoreTask(p, t);
         migrateWholeAssetTasks(p);
-        if (!active) return;
+        if (!active) {
+          if (p.status === 'draft') {
+            for (const t of p.tasks) if (t.viewAngle && t.status === 'running') t.status = 'queued';
+          }
+          return;
+        }
         if (p.tasks.some((t) => t.key === 'match')) {
           p.tasks = p.tasks.filter((t) => t.key !== 'match');
           if (done(getTask(p, 'parse'))) {
@@ -161,16 +167,16 @@ export class Harness {
         }
         finishPause(p);
         recompute(p);
-      }, p => Array.isArray(p.tasks) && (active || p.tasks.some(t => t.op === 'segment')));
+      }, p => Array.isArray(p.tasks) && (active || p.tasks.some(t => t.op === 'segment' || (p.status === 'draft' && t.viewAngle && !done(t)))));
     }
     this.kick();
   }
 
   // A provider can finish after an artist takes over. Free its logical slot
   // immediately; settle() still waits for its fenced callback on shutdown.
-  releaseAssetRuns(id, assetKey) {
+  releaseAssetRuns(id, assetKey, shouldRelease = () => true) {
     for (const [key, run] of this.active) {
-      if (run.projectId === id && run.task.role === 'art' && run.task.assetKey === assetKey) {
+      if (run.projectId === id && run.task.role === 'art' && run.task.assetKey === assetKey && shouldRelease(run.task)) {
         this.active.delete(key);
         this.draining.add(run.promise);
         run.controller.abort();
@@ -195,11 +201,12 @@ export class Harness {
     let next = Infinity;
     try {
       this.mediaJobs.sweep(delay => this.kick(delay));
-      const projects = this.repo.list().filter((p) => p.status === 'running');
+      const projects = this.repo.runnableProjects();
       const offset = projects.findIndex(p => p.id === this.lastScheduledProject) + 1;
       for (const s of [...projects.slice(offset), ...projects.slice(0, offset)]) {
         const p = this.repo.get(s.id);
         for (const t of p.tasks) {
+          if (p.status === 'draft' && !t.viewAngle) continue;
           // Queued chat calls can be waiting for a rendering slot. Reserve a
           // separate poll lane so existing renders can always finish and free it.
           const poll = Boolean(t.requestKey || t.remote?.id) && ['concept', 'model'].includes(t.op);
@@ -219,7 +226,7 @@ export class Harness {
             item.attempt = (item.attempt ?? 0) + 1;
             item.startedAt ??= now();
             item.beganPollingAt ??= Date.now();
-          }, (st) => st.status === 'running' && canClaimTask(st, getTask(st, t.key)));
+          }, (st) => (st.status === 'running' || (st.status === 'draft' && t.viewAngle)) && canClaimTask(st, getTask(st, t.key)));
           if (!claimed) { this.mediaJobs.releaseUnsubmitted(lease); continue; }
           const controller = new AbortController();
           const run = this.run(claimed, t.key, controller.signal, lease)
@@ -343,6 +350,8 @@ export class Harness {
       const t = getTask(p, key);
       if (!t || !['failed', 'blocked'].includes(t.status))
         throw problem(409, '只有失败或阻塞的任务可以重试。');
+      if (t.viewAngle && !canClaimTask(p, { ...t, status: 'queued' }))
+        throw problem(409, '该视图已被替换，请在当前主图上重新补图。');
       if (t.op === 'review') throw problem(409, '请在模型验收接口提交采用、返修或人工补交决定。');
       if (t.op === 'match' && assetRow(p, t)?.match?.status === 'review')
         throw problem(409, '请先处理待确认的资产匹配。');

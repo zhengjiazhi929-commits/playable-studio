@@ -115,7 +115,11 @@ function revisedAssets(spec, values) {
 export function setInstances(p, assetId, quantity) {
   const values = p.spec.assets.map(a => ({ id: a.id, instances: a.id === assetId ? quantity : a.instances }));
   const updated = revisedAssets(p.spec, values);
-  for (const a of updated.assets) a.match = p.spec.assets.find(old => old.id === a.id).match;
+  for (const a of updated.assets) {
+    const previous = p.spec.assets.find(old => old.id === a.id);
+    a.match = previous.match;
+    if (previous.conceptViews) a.conceptViews = previous.conceptViews;
+  }
   Object.assign(p.spec, { assets: updated.assets, sceneItems: updated.sceneItems, spatial: updated.spatial });
   p.spec.revision++;
 }
@@ -193,6 +197,18 @@ export class ProjectWorkbench {
     }
     return repo.change(id, current => {
       assertEditable(current, version);
+      for (const asset of revised.assets) {
+        const previous = current.spec.assets.find(old => old.id === asset.id);
+        if (previous?.conceptViews && appearance(previous) === appearance(asset))
+          asset.conceptViews = previous.conceptViews;
+      }
+      for (const view of current.tasks.filter(job => job.viewAngle && !['skipped', 'done'].includes(job.status))) {
+        const asset = revised.assets.find(row => row.id === view.assetKey);
+        if (!asset?.conceptViews || asset.match?.status === 'reuse') {
+          view.status = 'skipped';
+          view.finishedAt = now();
+        }
+      }
       Object.assign(current.spec, {
         assets: revised.assets, sceneItems: revised.sceneItems, spatial: revised.spatial, overlapPairs: revised.overlapPairs,
         revision: version + 1,

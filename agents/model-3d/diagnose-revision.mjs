@@ -63,7 +63,16 @@ function finishedArtifacts(project, asset, stage) {
   return artifactsFor(project, stage, asset.id);
 }
 
-export function modelInputSnapshot(project, asset) {
+export function modelInputSnapshot(project, asset, modelUrl) {
+  const model = finishedArtifacts(project, asset, 'model').at(-1);
+  if (model?.inputViews?.length && (!modelUrl || model.url === modelUrl)) {
+    const artifacts = new Map(project.artifacts.map(f => [f.id, f]));
+    const brief = model.inputArtifactIds.map(id => artifacts.get(id)).find(f => f?.kind === 'brief');
+    return {
+      briefUrl: brief?.url,
+      views: model.inputViews.map(({artifactId, view}) => ({artifactId, view, url: artifacts.get(artifactId)?.url})),
+    };
+  }
   return {
     briefUrl: finishedArtifacts(project, asset, 'brief').at(-1)?.url,
   };
@@ -96,6 +105,9 @@ async function diagnoseConnected(repo, project, asset, feedback, env) {
     id: 'brief', url: input.briefUrl, description: JSON.parse(repo.file(input.briefUrl).bytes).description,
   });
   if (conceptUrl) attach('concept', conceptUrl, repo.file(conceptUrl), '当前概念图');
+  for (const view of (input.views || []).slice(1)) {
+    if (view.url) attach('view:' + view.view, view.url, repo.file(view.url), '本轮建模采用的补充视角 ' + view.view);
+  }
   if (modelUrl) {
     const bytes = repo.file(modelUrl).bytes;
     const validation = candidate?.validationUrl
@@ -114,7 +126,7 @@ async function diagnoseConnected(repo, project, asset, feedback, env) {
     '根据美术反馈、制作单和随附的本版产物逐项对照，找出问题最早出现的步骤。图片按 evidence 中 imageNumber 排列，从 1 开始。' +
     '若反馈是新的设计要求，说明这属于需求修改。几何预览的限制见 description，不把概念图或结构通过当成最终外观的证据。' +
     '输出 {step,reason,evidence}，step 选 concept 或 model，reason 说明观察到的差异，evidence 列出实际使用的证据 ID。' +
-    '概念图问题引用 concept，模型问题对照 concept 与 model-preview 或确有失败的 validation。' +
+    '图像问题引用对应的 concept 或 view:*，模型问题对照输入图与 model-preview 或确有失败的 validation。' +
     '证据不足、意见含糊、需要未显示的纹理或角度、或者用户所指并非此资产时，返回 {step:"clarify",question:"一个具体的问题"}。',
     {
       asset: { name: asset.name, description: asset.description, requirements: asset.requirements, parts: asset.parts },
@@ -128,7 +140,7 @@ async function diagnoseConnected(repo, project, asset, feedback, env) {
   if (!stages.includes(answer.step) || typeof answer.reason !== 'string' || !answer.reason.trim() ||
       !Array.isArray(ids) || ids.some((id) => !evidence.has(id)))
     throw problem(502, '3D 返修判断缺少有效的步骤、理由或证据。', 'INVALID_MODEL_OUTPUT');
-  const sawConcept = ids.includes('concept');
+  const sawConcept = ids.some(id => id === 'concept' || id.startsWith('view:'));
   const sawModel = ids.includes('model-preview') ||
     (ids.includes('validation') && evidence.get('validation')?.validation?.ok === false);
   const supported = sawConcept && (answer.step === 'concept' || sawModel);

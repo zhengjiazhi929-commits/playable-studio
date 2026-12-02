@@ -240,6 +240,27 @@ test('a multipart model uses one whole concept and downloads the model from the 
   assert.equal(calls.length, 2);
 });
 
+test('model gateway sends whole views in order and rejects missing directions, duplicate angles, parts and excess images before dispatch', async () => {
+  const received = [];
+  const gateway = createArtProvider({ baseUrl, maxInputImages: 3, fetchImpl: async (_, opts) => {
+    received.push(JSON.parse(opts.body));
+    return jsonResponse({ id: jobId, status: 'waiting' });
+  } });
+  const primary = { ...makeConcept(oven, ref), role: 'concept', view: 'unknown' };
+  const left = { ...ref, role: 'concept', view: 'left' };
+  const model = inputs => gateway.submit({ stage: 'model', asset: oven, inputs, idempotencyKey: 'model-input-views' });
+  await model([primary, left]);
+  assert.deepEqual(received[0].inputs.map(f => [f.view, f.base64]), [
+    ['unknown', primary.bytes.toString('base64')], ['left', left.bytes.toString('base64')],
+  ]);
+  for (const inputs of [
+    [primary, { ...left, view: undefined }], [primary, left, left], [primary, { ...left, view: 'unknown' }],
+    [primary, { ...left, view: '__proto__' }], [primary, { ...left, role: 'reference' }],
+    [primary, { ...left, part: 'door' }], [primary, left, { ...left, view: 'back' }, { ...left, view: 'right' }],
+  ]) await assert.rejects(model(inputs), MediaGatewayError);
+  assert.equal(received.length, 1);
+});
+
 test('gateway prevents invalid input, unexpected media URLs, empty success and mismatched IDs', async () => {
   const shouldNotCall = createArtProvider({ baseUrl, fetchImpl: () => assert.fail('unexpected fetch') });
   await assert.rejects(shouldNotCall.submit({ ...request, inputs: [] }), /参考图/);

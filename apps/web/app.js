@@ -56,9 +56,14 @@ function menuLink(href, key, text, active, extra = '') {
 async function refreshServices() {
   Object.assign(services, await api('/api/status'));
   contentUI?.updateEditorConnection?.();
+  contentUI?.updateModelCapabilities?.();
   $('#create input[name="mode"]:checked')?.dispatchEvent(new Event('change'));
 }
 function serviceInfo() {
+  if (services.publicDemo) {
+    showDialog('体验空间', '<p>使用本地样例生成规格和演示素材。项目按浏览器独立保存，公司模型服务与本机编辑器连接仅在私人工作台中管理。</p>');
+    return;
+  }
   const providers = services.embeddingBackends;
   const separateProviders = providers && providers.local !== providers.connected;
   const rows = Object.entries(modelStageLabels).map(([key, label]) => [label, services.modelStages?.[key] ? '已配置' : '未配置']);
@@ -228,8 +233,8 @@ function render(p, token, carry, force = false) {
       main.innerHTML = spritesHTML(p);
       contentUI = wireSprites(p, refresh);
     } else if (tab === 'models') {
-      main.innerHTML = modelHTML(p, state);
-      contentUI = wireModels(p, refresh, state);
+      main.innerHTML = modelHTML(p, state, services);
+      contentUI = wireModels(p, refresh, state, services);
     } else if (tab === 'scene') {
       main.innerHTML = sceneHTML(p, services);
       contentUI = wireScene(p, services, refresh, restore, refreshServices);
@@ -309,7 +314,7 @@ async function route() {
       }
       const { projects } = await api('/api/projects');
       if (sequence !== token) return;
-      main.innerHTML = creation(projects);
+      main.innerHTML = creation(projects, services);
       wireCreation(services, (p) => {
         if (sequence === token) location.hash = '/p/' + id(p.id) + '/overview';
       });

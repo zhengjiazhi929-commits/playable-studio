@@ -83,6 +83,7 @@ export function createStudio({ directory, env = process.env, ...options } = {}) 
       return json(res, {
         integrations: harness.integration,
         modelStages: Object.fromEntries(modelStages.map(stage => [stage, modelSettings.resolve(stage).configured])),
+        maxModelInputImages: modelSettings.resolve('model').maxInputImages,
         editors: await probeEditors(env),
         embeddingBackend: harness.search.name,
         embeddingBackends: harness.search.backends,
@@ -107,7 +108,7 @@ export function createStudio({ directory, env = process.env, ...options } = {}) 
         'cache-control': 'private, max-age=31536000, immutable',
       });
     }
-    if (path === '/shared/character-kind.js' || path === '/shared/scene-kind.js' || path === '/shared/scene-floor-issues.js') {
+    if (['/shared/character-kind.js', '/shared/scene-kind.js', '/shared/scene-floor-issues.js', '/shared/model-views.js'].includes(path)) {
       const bytes = method === 'HEAD' ? null : await readFile(resolve(root, path.slice(1)));
       return send(res, 200, bytes, mimeTypes['.js']);
     }

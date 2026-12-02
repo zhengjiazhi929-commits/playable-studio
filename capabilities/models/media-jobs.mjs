@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
-import { createArtProvider } from '../tools/model-production/provider.mjs';
+import { createArtProvider, validateModelViews } from '../tools/model-production/provider.mjs';
 import { problem } from '../../core/errors.mjs';
+import { activeView } from '../../core/task-state.mjs';
 
 const mediaStages = new Set(['concept', 'model']);
 const legacyProvider = '~env-art';
@@ -55,7 +56,7 @@ export class MediaJobs {
 
   adapter(route) {
     if (!route.explicit && this.injected) return this.injected;
-    return createArtProvider({ baseUrl: route.baseUrl, apiKey: route.apiKey });
+    return createArtProvider({ baseUrl: route.baseUrl, apiKey: route.apiKey, maxInputImages: route.maxInputImages });
   }
 
   resolve(stage, pin) {
@@ -64,6 +65,7 @@ export class MediaJobs {
       return {
         ...route,
         model: pin ? pin.model : route.model,
+        ...(stage === 'model' && { maxInputImages: (pin ? pin.maxInputImages : route.maxInputImages) ?? 1 }),
         configured: route.configured || Boolean(!route.explicit && this.injected),
       };
     }
@@ -93,6 +95,7 @@ export class MediaJobs {
       providerId: pin.providerId,
       endpointId: pin.endpointId,
       model: pin.model,
+      ...(t.op === 'model' && { maxInputImages: pin.maxInputImages ?? 1 }),
       remoteId: t.remote.id,
     };
     this.store(job);
@@ -131,6 +134,7 @@ export class MediaJobs {
       providerId: route.providerId,
       endpointId: endpointId(route.baseUrl),
       model: route.model || '',
+      ...(t.op === 'model' && { maxInputImages: route.maxInputImages }),
     };
     const old = this.pending.get(key);
     const job = {
@@ -178,12 +182,15 @@ export class MediaJobs {
         const { inputs, ...body } = request();
         if (body.stage !== job.stage || !mediaStages.has(job.stage) || inputs.some(input => input.part !== undefined))
           throw problem(422, '媒体任务仅支持完整资产概念图与整图建模。');
+        if (job.stage === 'model') validateModelViews(inputs, route.maxInputImages);
         // Keep the response to an accepted submission even if the artist takes
         // over while it is in flight. The project fence still discards stale output.
         result = await adapter.submit(
           {
             ...body,
-            inputs: inputs.map(({ url, role }) => ({ ...this.repo.file(url), role })),
+            inputs: inputs.map(({ url, role, view }) => ({
+              ...this.repo.file(url), role, ...(job.stage === 'model' && inputs.length > 1 && { view }),
+            })),
             idempotencyKey: job.key,
             ...(job.model && { model: job.model }),
           },
@@ -224,11 +231,11 @@ export class MediaJobs {
       const p = this.repo.get(job.project),
         t = p.tasks.find((t) => t.key === job.task);
       if (
-        p.status === 'running' &&
         t &&
         mediaRequestKey(p, t) === job.key &&
         ['queued', 'waiting', 'running'].includes(t.status) &&
-        !p.spec.assets.find((a) => a.id === t.assetKey)?.productionPaused
+        (t.viewAngle ? (p.status === 'draft' || p.status === 'running') && activeView(p, t) :
+          p.status === 'running' && !p.spec.assets.find((a) => a.id === t.assetKey)?.productionPaused)
       )
         continue;
       if (!job.remoteId) {

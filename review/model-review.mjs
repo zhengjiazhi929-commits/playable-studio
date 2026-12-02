@@ -26,12 +26,13 @@ export function stageModelReview(repo, project, task, modelUrl, validation) {
     'application/json',
   );
   addArtifact(project, task, 'validation', validationUrl, asset.name + ' · GLB 校验记录', { version });
+  const artInputs = modelInputSnapshot(project, asset, modelUrl);
   asset.modelCandidate = {
     version,
     url: modelUrl,
-    conceptUrl: lastFile(project, 'concept', asset.id)?.url,
+    conceptUrl: artInputs.views?.[0]?.url ?? lastFile(project, 'concept', asset.id)?.url,
     validationUrl,
-    artInputs: modelInputSnapshot(project, asset),
+    artInputs,
     styleVersion: project.styleVersion,
     createdAt: now(),
     status: 'pending',

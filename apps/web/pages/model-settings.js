@@ -1,5 +1,6 @@
 import { $, api, closeDialog, errorBox, html, notice, showDialog } from '../ui.js';
 import { attachModelSearch } from './model-search.js';
+import { MAX_MODEL_INPUT_IMAGES } from '/shared/model-views.js';
 
 export const modelStageLabels = {
   planning: '需求解析与项目规划',
@@ -36,6 +37,7 @@ function stageFields(key, title) {
       </div>
       <small class="field-help" data-model-status role="status" hidden></small>
       <button type="button" class="ghost" data-retry-models hidden>重新读取列表</button>
+      ${key === 'model' ? '<label>支持的输入图数量（含主图）<input name="maxInputImages" type="number" min="1" max="' + MAX_MODEL_INPUT_IMAGES + '" step="1" value="1" required></label>' : ''}
     </div>
   </div>`;
 }
@@ -86,12 +88,33 @@ export async function openModelSettings(afterSave) {
   const field = (row, name) => $(`[name="${name}"]`, row);
   const catalogs = new Map();
   const modelDrafts = new Map();
+  const imageLimits = new Map();
   const modelSearches = new Map(bindings.map(row => [row, attachModelSearch(row)]));
   const draftKey = (row, providerId) => row.dataset.stage + ':' + providerId;
   for (const row of bindings) {
     const saved = snapshot.stages[row.dataset.stage];
     if (saved) modelDrafts.set(draftKey(row, saved.providerId), saved.model);
   }
+  const boundModel = snapshot.stages.model;
+  if (boundModel)
+    imageLimits.set(JSON.stringify([boundModel.providerId, boundModel.model]), boundModel.maxInputImages ?? 1);
+
+  function syncImageLimit(row) {
+    if (row.dataset.stage !== 'model') return;
+    const provider = field(row, 'provider').value;
+    const model = field(row, 'modelChoice').value;
+    const limit = field(row, 'maxInputImages');
+    limit.disabled = !provider || !model;
+    limit.value = provider
+      ? imageLimits.get(JSON.stringify([provider, model])) ?? 1
+      : snapshot.defaults.model.maxInputImages ?? 1;
+  }
+  form.addEventListener('input', event => {
+    if (event.target.name !== 'maxInputImages') return;
+    const row = event.target.closest('[data-stage]');
+    const key = JSON.stringify([field(row, 'provider').value, field(row, 'modelChoice').value]);
+    imageLimits.set(key, event.target.value);
+  });
 
   function canReadCatalog(providerId) {
     const saved = snapshot.providers.find(provider => provider.id === providerId);
@@ -172,6 +195,7 @@ export async function openModelSettings(afterSave) {
     retry.hidden = true;
     if (!providerId) {
       modelSearches.get(row)(required);
+      syncImageLimit(row);
       return;
     }
 
@@ -206,6 +230,7 @@ export async function openModelSettings(afterSave) {
     status.textContent = message;
     status.hidden = !message;
     modelSearches.get(row)(required);
+    syncImageLimit(row);
   }
 
   function updateChoices(initial = false) {
@@ -301,7 +326,9 @@ export async function openModelSettings(afterSave) {
           if (awaitingCatalog.includes(row)) return [row.dataset.stage, snapshot.stages[row.dataset.stage]];
           return [
             row.dataset.stage,
-            providerId ? { providerId, model: field(row, 'modelChoice').value } : null,
+            providerId ? { providerId, model: field(row, 'modelChoice').value,
+              ...(row.dataset.stage === 'model' && { maxInputImages: Number(field(row, 'maxInputImages').value) })
+            } : null,
           ];
         }),
       ),

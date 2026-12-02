@@ -78,6 +78,17 @@ export class Repository {
     if (!row) throw problem(404, '找不到该项目。');
     return this.geometry.parse(row.state);
   }
+  runnableProjects() {
+    // Project JSON includes scene data and model history. Only decode the
+    // projects the scheduler can actually advance, including opted-in drafts.
+    return this.db.prepare(`
+      SELECT id FROM projects WHERE json_extract(state, '$.status') = 'running'
+      OR (json_extract(state, '$.status') = 'draft' AND EXISTS (
+        SELECT 1 FROM json_each(state, '$.tasks') AS task
+        WHERE json_extract(task.value, '$.viewAngle') IS NOT NULL
+          AND json_extract(task.value, '$.status') IN ('queued', 'waiting')
+      )) ORDER BY updated_at DESC`).all();
+  }
   list() {
     return this.db
       .prepare('SELECT state FROM projects ORDER BY updated_at DESC')

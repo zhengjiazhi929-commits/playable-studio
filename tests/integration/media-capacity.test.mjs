@@ -101,6 +101,40 @@ test('one provider slot covers projects and restart; superseding an unfinished r
   assert.equal(f.h.mediaJobs.pending.size, 1);
 });
 
+test('a draft view render resumes normally, then polling releases its slot when the asset is removed', async t => {
+  let submits = 0, finished = false;
+  const polls = [];
+  const f = await fixture(t, {}, {
+    async submit() { submits++; return {id: 'left-view', status: 'waiting'}; },
+    async poll(id, options) {
+      polls.push(options.statusOnly);
+      return {id, status: finished ? 'done' : 'waiting', files: []};
+    },
+  });
+  const id = f.project('oven');
+  f.repo.change(id, p => {
+    p.status = 'draft';
+    const job = p.tasks[0], asset = p.spec.assets[0];
+    addArtifact(p, job, 'concept', p.references[0].url, '主图');
+    const base = p.artifacts.at(-1).id;
+    asset.conceptViews = {baseArtifactId: base, revision: 1, status: 'editing', selected: []};
+    asset.productionPaused = true;
+    Object.assign(job, {key: 'view:unique', viewAngle: 'left', baseConceptId: base});
+  });
+  f.h.pump();
+  await until(() => f.repo.get(id).tasks[0].status === 'waiting');
+  await f.restart();
+  await until(() => polls.includes(false));
+  assert.equal(polls.includes(true), false, '有效的草稿任务由正常流程读取结果');
+  f.repo.change(id, p => { p.spec.assets = []; });
+  finished = true;
+  f.h.pump();
+  await until(() => f.h.mediaJobs.pending.size === 0);
+  assert.equal(polls.at(-1), true, '被移除资产的旧任务仅查询终态以释放额度');
+  assert.equal(submits, 1);
+  assert.equal(f.repo.get(id).artifacts.some(a => a.kind === 'concept-view'), false);
+});
+
 test('bad input is rejected before submit and releases its slot and route; an accepted terminal job with invalid output keeps only its download identity', async (t) => {
   const requests = [];
   const url = 'http://127.0.0.1:1';

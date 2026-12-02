@@ -20,20 +20,20 @@ const example = {
   brief:
     '做一个烘焙厨房试玩。玩家点击柜台取面团，放入烤箱，烤好后放到展示架。柜台在左，烤箱在右，炉门能单独打开。画面用暖色，镜头能看清炉门和操作台。',
 };
-export function creation(projects) {
+export function creation(projects, { publicDemo = false } = {}) {
   const rows = projects
     .map(
       (p) =>
         `<a class="home-project" href="#/p/${id(p.id)}/overview"><span class="project-folder">${icon('folder')}</span><span class="project-name"><strong>${html(p.title)}</strong><small>${html(at(p.updatedAt))}</small></span>${pill(p.status)}${icon('chev')}</a>`,
     )
     .join('');
-  return `<div class="home-page"><header class="home-intro"><h1>游戏制作工作台</h1><p>从一份游戏需求开始，和团队一起制作 3D 模型与场景。</p></header>
+  return `<div class="home-page"><header class="home-intro"><h1>游戏制作工作台</h1><p>${publicDemo ? '这是你的独立体验空间。用当前浏览器再次打开此链接，可以继续编辑自己的项目。' : '从一份游戏需求开始，和团队一起制作 3D 模型与场景。'}</p></header>
     <div class="home-new"><form id="create" class="create-composer">
       <label class="compose-title" for="brief-text">想做一个什么游戏？</label>
       <textarea id="brief-text" name="brief" required placeholder="描述玩家要做什么、场景里有什么，或粘贴一份策划需求单…" rows="5"></textarea>
       <div class="compose-tools"><label class="attach-brief">${icon('file')}导入需求单<input type="file" name="briefFile" accept=".docx,.md,.txt,text/plain,text/markdown"></label><span id="brief-filename"></span></div>
       <div class="project-options"><label>项目名称<input type="text" name="title" maxlength="120" placeholder="可选，默认从需求提取"></label><label>目标引擎<select name="engine"><option value="cocos">Cocos Creator</option><option value="unity">Unity</option></select></label></div>
-      <details id="reference" class="home-settings"><summary>运行方式与风格参考</summary><div class="form-stack"><div class="modes" role="radiogroup" aria-label="运行方式"><label><input type="radio" name="mode" value="local" checked>本地样例</label><label><input type="radio" name="mode" value="connected">公司服务</label></div><p class="field-help" id="mode-help"></p>
+      <details id="reference" class="home-settings"><summary>运行方式与风格参考</summary><div class="form-stack"><div class="modes" role="radiogroup" aria-label="运行方式"><label><input type="radio" name="mode" value="local" checked>本地样例</label><label><input type="radio" name="mode" value="connected" ${publicDemo ? 'disabled' : ''}>公司服务</label></div><p class="field-help" id="mode-help"></p>
       <label class="field">风格版本<input name="styleVersion" type="text" placeholder="例如，公司美术规范版本"></label><label class="field">补充风格规则<textarea name="styleRules" rows="2"></textarea></label><label class="field">风格参考图<input type="file" name="reference" accept="image/png,image/jpeg"></label></div></details>
       <p class="error-line" data-error role="alert" hidden></p><footer><small>先核对项目规格，再开始制作</small><button type="submit" class="btn">生成项目规格 ${icon('arrow')}</button></footer></form>
       <aside class="home-example"><img src="/assets/bakery-study.jpg" alt="暖色烘焙厨房里的烤箱与操作台"><div><small>需求示例</small><h2>烘焙厨房</h2><p>从取面团、烘烤到上架，用一间小厨房走一遍制作流程。</p><button type="button" id="sample">填入示例需求 ${icon('arrow')}</button></div></aside></div>

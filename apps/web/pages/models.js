@@ -4,6 +4,7 @@ import { sceneViewport } from './scene-view.js';
 import { icon } from '../icons.js';
 import { isCharacterAsset } from '../../../shared/character-kind.js';
 import { rigPanel, wireCharacterRig } from './character-rig.js';
+import { conceptViewsPanel, handleViewAction, modelInputFigures } from './concept-views.js';
 
 const stages = {
   brief: '美术描述',
@@ -211,6 +212,9 @@ function assetStatusNote(p, a, stage) {
   const t = task(p, a, stage);
   if (a.productionPaused) return '已暂停此资产，可原样继续或提交修改。';
   if (t?.error) return t.error;
+  if (stage === 'model' && a.conceptViews && a.conceptViews.status !== 'automatic' &&
+      (a.conceptViews.status !== 'confirmed' || a.conceptViews.baseArtifactId !== current(p, a, 'concept')?.id))
+    return '生成 3D 模型前，这件资产正在等待确认建模视角。';
   if (a.match?.status !== 'new') return a.match?.reason || '等待检索项目资产目录。';
   if (t?.status === 'waiting') return '生成任务已提交，正在等待服务返回产物。';
   if (t?.status === 'running') return '正在执行' + (t.label || stages[stage]) + '。';
@@ -352,7 +356,7 @@ function overview(p, s) {
     {
       brief: '统一查看本批模型的制作要求与描述进度。',
       concept: '打开模型图片，查看生成依据、修改外观或比较历史版本。',
-      model: '用每项资产的整张概念图建模，预览 GLB 或上传 Blender 手改模型。',
+      model: '核对每个模型使用的图片，预览 GLB 或上传 Blender 手改模型。',
       import: '查看模型文件的材质与节点校验，以及目标引擎的场景回执。',
       review: '核对候选模型外观，采用或提交返工意见。',
     }[s.stage] +
@@ -508,7 +512,7 @@ function partTags(a) {
     '</div>'
   );
 }
-function imagePanel(p, a, s) {
+function imagePanel(p, a, s, services) {
   const list = files(p, a, 'concept');
   const active = current(p, a, 'concept');
   const selected = list.find((f) => f.id === s.fileId) || active || list.at(-1);
@@ -585,7 +589,7 @@ function imagePanel(p, a, s) {
               : '') +
           '</footer>'
         : '') + conceptFeedback(p, a),
-  );
+  ) + conceptViewsPanel(p, a, selected, active, draftEdit || productionControls, services);
 }
 function conceptFeedback(p, a) {
   const entries = (p.conceptProposalFeedback || []).filter(entry => entry.assetKey === a.id);
@@ -626,11 +630,8 @@ function modelPanel(p, a, s) {
     src = modelSource(p, a);
   const selected = list.find((f) => f.id === s.fileId) || list.findLast((f) => f.url === src);
   const fileUrl = selected?.url || src;
-  const inputs = (selected?.inputArtifactIds || [])
-    .map((key) => p.artifacts.find((f) => f.id === key))
-    .filter(Boolean);
-  const images = inputs.filter(f => f.kind === 'concept');
   const concept = current(p, a, 'concept');
+  const sources = modelInputFigures(p, a, selected, fileUrl ? null : concept);
   const version = selected ? list.indexOf(selected) + 1 : a.modelCandidate?.version;
   return (
     card(
@@ -640,21 +641,12 @@ function modelPanel(p, a, s) {
         ? '<div class="mw-canvas-split">' +
           modelCanvas(fileUrl) +
           '<aside class="mw-side"><h4>建模输入</h4>' +
-          (images.length
-            ? images
-                .map(
-                  (f) =>
-                    '<figure>' +
-                    img(f.url, a.name + '完整概念图', 'mw-source-image') +
-                    '<figcaption>完整概念图</figcaption></figure>',
-                )
-                .join('')
-            : '<p>此版本未记录来源图。</p>') +
+          (sources || '<p>此版本未记录来源图。</p>') +
           '<h4>模型结构要求</h4>' +
           partTags(a) +
           '</aside></div>'
-        : (concept ? '<div class="mw-pad"><h4>待建模的整张概念图</h4>' +
-            img(concept.url, a.name + '完整概念图', 'mw-source-image') + '</div>' : '') +
+        : (sources ? '<div class="mw-pad"><h4>待建模的图片</h4><div class="mw-view-grid">' +
+            sources + '</div></div>' : '') +
           empty(assetStatusNote(p, a, 'model') || '等待模型文件。')) +
         (list.length > 1
           ? '<div class="mw-history"><strong>模型版本</strong>' +
@@ -846,17 +838,18 @@ function reviewPanel(p, a) {
       : '')
   );
 }
-function content(p, s) {
+function content(p, s, services) {
   const a = assets(p).find((item) => item.id === s.assetId);
   if (!a) return overview(p, s);
   const heading = detailHeader(p, a, s);
   if (hasVisualProposal(p, a, s.stage) && !hasProductionGraph(p, a)) {
-    const proposal = s.stage === 'brief' ? briefPanel(p, a) : imagePanel(p, a, s);
+    const proposal = s.stage === 'brief' ? briefPanel(p, a) : imagePanel(p, a, s, services);
     return heading + proposal + '<a class="mw-text" href="#/p/' + id(p.id) +
       '/assets">查看资产清单与检索结果</a>';
   }
   const character = s.stage === 'model' && isCharacterAsset(a);
   if (a.match?.status !== 'new') return heading + (character ? rigPanel() : '') + lookupPanel(p, a) +
+    (s.stage === 'concept' ? conceptViewsPanel(p, a, null, null, false, services) : '') +
     (s.stage === 'model' && a.match?.status === 'reuse' && a.match.url ? assetCardPanel(a.output?.url || a.match.url) : '');
   const t = task(p, a, s.stage);
   const retry = t && t.op !== 'review' && ['failed', 'blocked'].includes(t.status) && !a.productionPaused;
@@ -871,23 +864,25 @@ function content(p, s) {
   return (
     heading +
     (character ? rigPanel() : '') +
-    panel(p, a, s) +
+    panel(p, a, s, services) +
     (message
       ? '<aside class="mw-status"><span>' +
         html(message) +
         '</span>' +
         (retry ? action('retry', '重试任务') : '') +
+        (s.stage === 'model' && a.conceptViews && a.conceptViews.status !== 'automatic' ?
+          openButton(a, 'concept', '查看建模视角') : '') +
         (canReplace(p, a) && s.stage !== 'model' ? action('upload-model', '提交人工模型') : '') +
         '</aside>'
       : '')
   );
 }
-export function modelHTML(p, state) {
+export function modelHTML(p, state, services = {}) {
   const s = session(p);
   mergeState(s, state);
   return (
     '<section class="model-workspace" data-model-workspace aria-label="3D 模型制作">' +
-    content(p, s) +
+    content(p, s, services) +
     '</section>'
   );
 }
@@ -1015,7 +1010,7 @@ function mergeState(s, incoming) {
     if (typeof incoming[key] === 'string') s[key] = incoming[key];
   if (typeof incoming.compare === 'boolean') s.compare = incoming.compare;
 }
-export function wireModels(initial, refresh, state = {}) {
+export function wireModels(initial, refresh, state = {}, services = {}) {
   const host = $('[data-model-workspace]');
   const s = session(initial),
     dialog = $('#viewer');
@@ -1110,7 +1105,7 @@ export function wireModels(initial, refresh, state = {}) {
     rig?.destroy();
     rig = null;
     for (const view of views.splice(0)) view.destroy();
-    host.innerHTML = content(live, s);
+    host.innerHTML = content(live, s, services);
     showFiles();
   }
   function navigate(stage, assetId = '') {
@@ -1135,8 +1130,13 @@ export function wireModels(initial, refresh, state = {}) {
     } catch (err) {
       if (dead) return;
       if (err.status === 409) deferredRefresh = true;
-      if (form?.isConnected && dialog.open) errorBox(form, err.message);
-      else notice(err.message, true);
+      if (form?.isConnected && dialog.open) {
+        errorBox(form, err.message);
+        if (err.status === 409 && form.dataset.viewEdit) {
+          button.hidden = true;
+          $('[data-mw-cancel]', form).textContent = '返回并刷新';
+        }
+      } else notice(err.message, true);
       if ((!form || !dialog.open) && deferredRefresh) {
         deferredRefresh = false;
         await refresh();
@@ -1424,6 +1424,15 @@ export function wireModels(initial, refresh, state = {}) {
       return;
     }
     if (!a) return;
+    if (d.cvAction) {
+      return handleViewAction(button, live, a, current(live, a, 'concept'), services, {
+        post, submit, showForm(...args) {
+          const form = showForm(...args);
+          form.dataset.viewEdit = 'true';
+          return form;
+        },
+      });
+    }
     if ('mwMatch' in d) {
       const c = a.match?.candidates?.[Number(d.mwMatch)];
       if (c)
@@ -1487,6 +1496,9 @@ export function wireModels(initial, refresh, state = {}) {
   showFiles();
   return {
     snapshot,
+    updateModelCapabilities() {
+      if (!dead && !busy && !ownsDialog && s.stage === 'concept' && s.assetId) render();
+    },
     dirty: () =>
       busy || rig?.dirty() || calibration?.dirty() || (ownsDialog && dialog.open) || drag || (lastViewInput && Date.now() - lastViewInput < 1800),
     destroy() {

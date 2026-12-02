@@ -165,6 +165,7 @@ async function scenario(t, options) {
     STUDIO_SCENE_MODEL: 'mock-scene',
     STUDIO_ART_URL: url + '/media',
     STUDIO_ART_KEY: 'mock-art',
+    ...(options.maxInputImages && {STUDIO_3D_MAX_INPUT_IMAGES: String(options.maxInputImages)}),
     STUDIO_EMBEDDING_MODEL: 'mock-embed',
   };
   let studio, local;
@@ -246,6 +247,51 @@ async function scenario(t, options) {
   remote.release();
   return { remote, studio, library, projectPath, api, state, conceptJob, originalAnchor, pollsAtRestart };
 }
+
+test('angle revisions submit the confirmed images to the HTTP gateway and preserve previous GLB inputs', async t => {
+  const { remote, projectPath, api, state } = await scenario(t, { maxInputImages: 3 });
+  const asset = p => p.spec.assets.find(a => a.id === oven.id);
+  const review = version => state(p => asset(p).modelCandidate?.version === version &&
+    asset(p).modelCandidate.status === 'pending', '模型待审核 v' + version);
+  let p = await review(1);
+  const main = p.artifacts.findLast(f => f.kind === 'concept' && f.assetKey === oven.id);
+  const edit = async (action, options = {}) => {
+    p = await api(projectPath + '/concept-views', 'POST', {
+      action, assetKey: oven.id, baseArtifactId: main.id, expectedRevision: asset(p).conceptViews?.revision || 0,
+      ...options,
+    });
+  };
+  await edit('begin');
+  const side = makeConcept(counter, ref);
+  await edit('upload', {view:'left', image:{dataUrl:dataURL(side)}});
+  const firstSide = p.artifacts.findLast(f => f.kind === 'concept-view' && f.assetKey === oven.id);
+  await edit('confirm', {primaryView:'front'});
+  p = await review(2);
+  const modelFile = p => p.artifacts.findLast(f => f.assetKey === oven.id && f.kind === 'model');
+  const second = modelFile(p);
+  assert.deepEqual(second.inputViews, [{artifactId: main.id, view:'front'}, {artifactId:firstSide.id, view:'left'}]);
+  const modelJobs = () => remote.submissions.filter(job => job.stage === 'model');
+  assert.deepEqual(modelJobs().at(-1).request.inputs.map(f => [f.view, f.base64]),
+    [['front', concept.bytes.toString('base64')], ['left', side.bytes.toString('base64')]]);
+  const countBefore = modelJobs().length;
+  await edit('begin');
+  await edit('generate', {view:'left', feedback:'保留托盘深度。'});
+  p = await until(async () => {
+    const latest = await api(projectPath);
+    return latest.artifacts.some(f => f.kind === 'concept-view' && f.id !== firstSide.id) && latest;
+  }, '补画左侧图');
+  assert.equal(modelJobs().length, countBefore);
+  const angleJob = remote.submissions.filter(job => job.stage === 'concept').at(-1);
+  assert.equal(angleJob.request.inputs[0].base64, concept.bytes.toString('base64'));
+  assert.match(angleJob.request.instructions, /左侧/);
+  const newSide = p.artifacts.findLast(f => f.kind === 'concept-view');
+  await edit('confirm', {primaryView:'front'});
+  p = await review(3);
+  assert.equal(modelFile(p).inputViews[1].artifactId, newSide.id);
+  assert.deepEqual(p.artifacts.find(f => f.id === second.id).inputViews, second.inputViews);
+  assert.deepEqual(asset(p).modelCandidate.artInputs.views.map(v => v.url), [main.url, newSide.url]);
+  assert.equal(remote.unexpected.length, 0);
+});
 
 test('all five stage selections reach the real HTTP clients, including a live rebind and restart', async t => {
   const next = makeGateway({ sharedKey: 'new-supplier-key' });

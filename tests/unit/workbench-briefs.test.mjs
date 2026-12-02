@@ -77,3 +77,31 @@ test('a concept proposal shows its scheduling and file separately from source re
   assert.doesNotMatch(render('concept', asset.id), /data-mw-action="proposal-/);
   assert.match(render('model', asset.id), /确认资产匹配/);
 });
+
+test('the GLB input strip keeps the recorded main and side versions after the concept changes', () => {
+  const origin = globalThis.location;
+  globalThis.location = new URL('http://localhost');
+  try {
+    const asset = { id: 'counter', name: '柜台', kind: 'prop', match: { status: 'new' },
+      conceptViews: { baseArtifactId: 'new-main', status: 'editing', revision: 2, selected: [] } };
+    const project = {
+      id: 'frozen-inputs', status: 'running', spec: { assets: [asset] }, tasks: [],
+      artifacts: [
+        { kind: 'concept', id: 'old-main', url: '/files/main1', superseded: true },
+        { kind: 'concept-view', id: 'old-side', url: '/files/side1', view: 'left', baseArtifactId: 'old-main', version: 1 },
+        { kind: 'concept', id: 'new-main', url: '/files/main2' },
+        { kind: 'model', id: 'model', url: '/files/test.glb',
+          inputViews: [{ artifactId: 'old-main', view: 'front' }, { artifactId: 'old-side', view: 'left' }] },
+      ].map(file => ({ ...file, assetKey: asset.id })),
+    };
+    const rendered = modelHTML(project, { stage: 'model', assetId: asset.id });
+    assert.match(rendered, /src="http:\/\/localhost\/files\/main1"/);
+    assert.match(rendered, /src="http:\/\/localhost\/files\/side1"/);
+    assert.match(rendered, /<figcaption>主图 · 正面<\/figcaption>/);
+    assert.match(rendered, /<figcaption>左侧<\/figcaption>/);
+    assert.doesNotMatch(rendered, /files\/main2/);
+  } finally {
+    if (origin === undefined) delete globalThis.location;
+    else globalThis.location = origin;
+  }
+});

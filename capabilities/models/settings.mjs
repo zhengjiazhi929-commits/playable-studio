@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { problem } from '../../core/errors.mjs';
 import { ModelSecrets } from '../../storage/model-secrets.mjs';
 import { catalogCredentialTag } from './model-catalog.mjs';
+import { MAX_MODEL_INPUT_IMAGES } from '../../shared/model-views.js';
 
 export const modelStages = Object.freeze(['planning', 'brief', 'concept', 'model', 'scene']);
 const mediaStages = new Set(['concept', 'model']);
@@ -40,15 +41,21 @@ function envRoute(env, stage) {
   const baseUrl = (media ? env.STUDIO_ART_URL : env.STUDIO_MODEL_URL) || '';
   const apiKey = (media ? env.STUDIO_ART_KEY : env.STUDIO_MODEL_KEY) || '';
   const model = media ? '' : (stage === 'scene' && env.STUDIO_SCENE_MODEL) || env.STUDIO_MODEL || '';
+  const inheritedLimit = Number(env.STUDIO_3D_MAX_INPUT_IMAGES || 1);
   return {
     providerId: media ? artId : gatewayId,
     baseUrl,
     apiKey,
     model,
+    ...(stage === 'model' && { maxInputImages: validInputLimit(inheritedLimit) ? inheritedLimit : 1 }),
     concurrency: 2,
     configured: Boolean(baseUrl && apiKey && (media || model)),
     explicit: false,
   };
+}
+
+function validInputLimit(value) {
+  return Number.isSafeInteger(value) && value >= 1 && value <= MAX_MODEL_INPUT_IMAGES;
 }
 
 export class ModelSettings {
@@ -88,14 +95,14 @@ export class ModelSettings {
     });
     const inherited = Object.fromEntries(
       modelStages.map((stage) => {
-        const { baseUrl, model, configured } = envRoute(this.env, stage);
+        const { baseUrl, model, configured, maxInputImages } = envRoute(this.env, stage);
         let address = '';
         try {
           address = serviceUrl(baseUrl);
         } catch {
           /* Never expose credentials embedded in an inherited URL. */
         }
-        return [stage, { configured, baseUrl: address, model }];
+        return [stage, { configured, baseUrl: address, model, ...(stage === 'model' && { maxInputImages }) }];
       }),
     );
     return { revision: state.revision, providers, stages: state.stages, defaults: inherited, cachedCatalogs };
@@ -128,7 +135,11 @@ export class ModelSettings {
     const state = this.state(),
       binding = state.stages[stage];
     if (!binding) return envRoute(this.env, stage);
-    return { ...this.resolveProvider(binding.providerId, stage, state), model: binding.model };
+    return {
+      ...this.resolveProvider(binding.providerId, stage, state),
+      model: binding.model,
+      ...(stage === 'model' && { maxInputImages: binding.maxInputImages ?? 1 }),
+    };
   }
 
   save(input) {
@@ -179,6 +190,13 @@ export class ModelSettings {
           providerId: binding.providerId,
           model: text(binding.model, 240, '请填写环节使用的模型 ID。'),
         };
+        if (stage === 'model') {
+          const sameBinding = old.stages.model?.providerId === binding.providerId && old.stages.model.model === binding.model;
+          const limit = binding.maxInputImages ?? (sameBinding ? old.stages.model.maxInputImages : 1) ?? 1;
+          if (!validInputLimit(limit))
+            throw problem(400, '图生 3D 的输入图上限需为 1–' + MAX_MODEL_INPUT_IMAGES + ' 的整数。');
+          stages.model.maxInputImages = limit;
+        }
       }
       const moved = new Set(
         old.providers

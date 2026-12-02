@@ -224,6 +224,23 @@ test('settings returns only locally cached public catalog fields for providers w
   assert.deepEqual(paths, ['/models', '/v1/models']);
 });
 
+test('model input limits default to one and belong to the selected 3D route', async t => {
+  const f = await fixture(t);
+  f.env.STUDIO_3D_MAX_INPUT_IMAGES = '4';
+  assert.equal(f.app.modelSettings.resolve('model').maxInputImages, 4);
+  const initial = (await f.api()).data;
+  assert.equal(initial.defaults.model.maxInputImages, 4);
+  const binding = { providerId: provider.id, model: 'multi-view', maxInputImages: 3 };
+  const save = (revision, model) => f.api({ revision, providers: [provider], stages: { ...initial.stages, model } });
+  assert.equal((await save(0, { ...binding, maxInputImages: 6 })).status, 400);
+  assert.equal((await save(0, { ...binding, maxInputImages: 1.2 })).status, 400);
+  assert.equal((await save(0, binding)).status, 200);
+  await f.open();
+  assert.equal(f.app.modelSettings.resolve('model').maxInputImages, 3);
+  assert.equal((await save(1, { providerId: provider.id, model: 'single-view' })).status, 200);
+  assert.equal(f.app.modelSettings.resolve('model').maxInputImages, 1);
+});
+
 test('five independently persisted stage bindings preserve environment defaults and never return secrets', async (t) => {
   const f = await fixture(t);
   const initial = (await f.api()).data;
@@ -260,6 +277,7 @@ test('five independently persisted stage bindings preserve environment defaults 
       configured: true,
       explicit: true,
       model: 'model/' + stage,
+      ...(stage === 'model' && { maxInputImages: 1 }),
     });
   }
   assert.equal((await f.api({ ...saved.data, stages: legacy.stages })).status, 400);

@@ -171,6 +171,13 @@ try {
     await chooseModel(stage, stageModel(stage));
     assert.equal(await service(stage).inputValue(), providerId);
   }
+  const maxImages = row('model').locator('[name=maxInputImages]');
+  assert.equal(await maxImages.inputValue(), '1');
+  await maxImages.fill('3');
+  await chooseModel('model', 'brief-demo');
+  assert.equal(await maxImages.inputValue(), '1', '切换型号后应显示新型号自己的上限');
+  await chooseModel('model', stageModel('model'));
+  assert.equal(await maxImages.inputValue(), '3', '切回型号应保留本次设置');
   firstReply(503);
   const retry = row('brief').locator('[data-retry-models]');
   await retry.waitFor({ state: 'visible' });
@@ -190,7 +197,9 @@ try {
   const allSelections = await saveSettings();
   await page.locator('#viewer').waitFor({ state: 'hidden' });
   for (const stage of stages)
-    assert.deepEqual(allSelections.stages[stage], { providerId, model: stageModel(stage) });
+    assert.deepEqual(allSelections.stages[stage], {
+      providerId, model: stageModel(stage), ...(stage === 'model' && { maxInputImages: 3 }),
+    });
   // A supplier can retire an existing binding while refreshing.
   catalogIds = catalogIds.filter(id => id !== stageModel('planning'));
   const refreshed = page.waitForResponse(catalogUrl);
@@ -200,6 +209,7 @@ try {
   const revokedLookup = holdNextCatalog();
   await openModelSettings();
   const revokedReply = await revokedLookup;
+  assert.equal(await maxImages.inputValue(), '3');
   for (const stage of stages) {
     assert.equal(await service(stage).inputValue(), providerId);
     assert.equal(await search(stage).inputValue(), stageModel(stage));
@@ -383,9 +393,12 @@ try {
     draft.spec.assets = [
       { id: 'restaurant', kind: 'environment', name: '餐厅场景' },
       { id: 'counter', kind: 'prop', name: '柜台', match: { status: 'new' } },
+      { id: 'machine', kind: 'prop', name: '汉堡机' },
     ];
     const concept = studio.repo.saveFile(fixturePng, 'image/png');
-    for (const { id } of draft.spec.assets)
+    const brief = studio.repo.saveFile(Buffer.from(JSON.stringify({ description: '保留侧面的取餐托盘' })), 'application/json');
+    addArtifact(draft, { key: 'brief:counter', assetKey: 'counter' }, 'brief', brief, '柜台美术描述');
+    for (const { id } of draft.spec.assets.filter(a => a.id !== 'machine'))
       addArtifact(draft, { key: 'concept:' + id, assetKey: id }, 'concept', concept, '完整概念图');
   });
   const sceneProjectUrl = origin + '/#/p/' + sceneProject.id;
@@ -404,6 +417,41 @@ try {
   await page.goto(sceneProjectUrl + '/models/model/counter');
   await page.getByRole('img', { name: '柜台完整概念图' }).waitFor();
   assert.equal(await page.locator('[data-edit-scene-breakdown]').count(), 0);
+  await page.goto(sceneProjectUrl + '/models/concept/counter');
+  const viewPanel = page.locator('[data-concept-views]');
+  await viewPanel.getByRole('button', { name: '补充视角', exact: true }).click();
+  const dialog = page.locator('#viewer');
+  for (const op of ['添加视角', '重做此角度']) {
+    await viewPanel.getByRole('button', { name: op, exact: true }).click();
+    assert.equal(await dialog.getByText('根据主图自动补画').count(), 0);
+    await dialog.locator('input[type=file]').setInputFiles({ name: '柜台左侧.png', mimeType: 'image/png', buffer: fixturePng });
+    await dialog.getByRole('button', { name: '保存视角图' }).click();
+    await dialog.waitFor({ state: 'hidden' });
+  }
+  await viewPanel.getByRole('button', { name: '选版本（2）' }).click();
+  await dialog.getByRole('radio', { name: /主图 v1 · v1/ }).check();
+  await dialog.getByRole('button', { name: '选用此版本' }).click();
+  await viewPanel.getByRole('button', { name: '确认建模输入' }).click();
+  await dialog.getByLabel('主图角度').selectOption('front');
+  await dialog.getByRole('button', { name: '确认使用这组图' }).click();
+  await viewPanel.getByText('已确认 · 2 张').waitFor();
+  await page.reload();
+  await viewPanel.getByText('已确认 · 2 张').waitFor();
+  const currentAsset = () => studio.repo.get(sceneProject.id).spec.assets.find(a => a.id === 'counter');
+  const confirmed = currentAsset().conceptViews;
+  assert.equal(confirmed.primaryView, 'front');
+  assert.equal(studio.repo.get(sceneProject.id).artifacts.find(f => f.id === confirmed.selected[0]).version, 1);
+  await viewPanel.getByRole('button', { name: '调整建模视角' }).click();
+  await viewPanel.getByRole('button', { name: '仅用主图', exact: true }).click();
+  await dialog.getByRole('button', { name: '确认仅用主图' }).click();
+  await viewPanel.getByText('已确认 · 1 张').waitFor();
+  assert.deepEqual(currentAsset().conceptViews.selected, []);
+  await page.goto(sceneProjectUrl + '/models/concept/machine');
+  await viewPanel.getByRole('button', { name: '主图生成后先确认建模视角' }).click();
+  await viewPanel.getByRole('button', { name: '恢复自动建模' }).waitFor();
+  await page.reload();
+  await viewPanel.getByRole('button', { name: '恢复自动建模' }).click();
+  await viewPanel.getByRole('button', { name: '主图生成后先确认建模视角' }).waitFor();
   await page.goto(sceneProjectUrl + '/models/segment/counter');
   await page.waitForURL(sceneProjectUrl + '/models');
   await page.getByRole('heading', { name: '美术描述', exact: true }).waitFor();
